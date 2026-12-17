@@ -1,0 +1,8 @@
+{
+  "name": "Healthcare Supply Chain Digital Twin",
+  "description": "Unified hospital and blood bank supply chain control tower for medical inventory, shortage prevention, consent-based forecasting, intelligent redistribution, and cold-chain logistics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

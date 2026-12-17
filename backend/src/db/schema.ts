@@ -31,8 +31,16 @@ export function initializeSchema(db: DbInstance): void {
       city TEXT NOT NULL,
       state TEXT NOT NULL,
       address TEXT NOT NULL,
+      pin_code TEXT,
+      country TEXT NOT NULL DEFAULT 'India',
       latitude REAL NOT NULL,
       longitude REAL NOT NULL,
+      location_method TEXT CHECK (location_method IS NULL OR location_method IN ('geocoded', 'manual_pin', 'browser_geolocation', 'unknown')),
+      location_confirmed INTEGER NOT NULL DEFAULT 0,
+      location_verification_status TEXT NOT NULL DEFAULT 'unverified' CHECK (location_verification_status IN ('unverified', 'verified', 'flagged')),
+      location_accuracy_m REAL,
+      location_review_flag INTEGER NOT NULL DEFAULT 0,
+      location_review_note TEXT,
       contact_person TEXT NOT NULL,
       contact_phone TEXT NOT NULL,
       contact_email TEXT NOT NULL,
@@ -41,6 +49,7 @@ export function initializeSchema(db: DbInstance): void {
       share_surplus_publicly INTEGER NOT NULL DEFAULT 1,
       share_requests_publicly INTEGER NOT NULL DEFAULT 1,
       notification_prefs_json TEXT NOT NULL DEFAULT '{"shortages":true,"expiry":true,"transfers":true,"cold_chain":true}',
+      is_synthetic INTEGER NOT NULL DEFAULT 0,
       last_inventory_sync_at TEXT NOT NULL DEFAULT (datetime('now')),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -394,4 +403,20 @@ export function initializeSchema(db: DbInstance): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+
+  const orgCols = db.prepare(`PRAGMA table_info(organizations)`).all() as Array<{ name: string }>;
+  const addOrgCol = (name: string, ddl: string) => {
+    if (!orgCols.some((c) => c.name === name)) {
+      db.exec(`ALTER TABLE organizations ADD COLUMN ${ddl}`);
+    }
+  };
+  addOrgCol('is_synthetic', 'is_synthetic INTEGER NOT NULL DEFAULT 0');
+  addOrgCol('pin_code', 'pin_code TEXT');
+  addOrgCol('country', "country TEXT NOT NULL DEFAULT 'India'");
+  addOrgCol('location_method', 'location_method TEXT');
+  addOrgCol('location_confirmed', 'location_confirmed INTEGER NOT NULL DEFAULT 0');
+  addOrgCol('location_verification_status', "location_verification_status TEXT NOT NULL DEFAULT 'unverified'");
+  addOrgCol('location_accuracy_m', 'location_accuracy_m REAL');
+  addOrgCol('location_review_flag', 'location_review_flag INTEGER NOT NULL DEFAULT 0');
+  addOrgCol('location_review_note', 'location_review_note TEXT');
 }

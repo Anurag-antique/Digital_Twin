@@ -1,26 +1,12 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { ArrowRight, Building2, Lock, ShieldCheck, Truck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 
 export function LandingPage() {
-  const { organization, login } = useAuth();
-  const navigate = useNavigate();
+  const { officialOrganization } = useAuth();
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [transportImgFailed, setTransportImgFailed] = useState(false);
-  const [demoLoading, setDemoLoading] = useState(false);
-
-  const handleInstantDemo = async () => {
-    setDemoLoading(true);
-    try {
-      await login('ops@metrogeneral.org', 'DemoHospital#2026');
-      navigate('/dashboard');
-    } catch {
-      navigate('/auth');
-    } finally {
-      setDemoLoading(false);
-    }
-  };
 
   return (
     <div className="min-h-screen bg-white text-slate-900">
@@ -51,10 +37,16 @@ export function LandingPage() {
 
           <div className="flex items-center gap-3 shrink-0">
             <Link
-              to={organization ? '/dashboard' : '/auth'}
+              to="/demo"
+              className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              Explore Demo
+            </Link>
+            <Link
+              to={officialOrganization ? '/dashboard' : '/login'}
               className="rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-teal-800 whitespace-nowrap shrink-0"
             >
-              {organization ? 'Open Portal' : 'Hospital Login'}
+              {officialOrganization ? 'Open Portal' : 'Organization Sign In'}
             </Link>
           </div>
         </div>
@@ -75,26 +67,24 @@ export function LandingPage() {
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={handleInstantDemo}
-                disabled={demoLoading}
-                className="inline-flex items-center gap-2 rounded-md bg-teal-700 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap shrink-0"
-              >
-                <span>{demoLoading ? 'Launching Demo Workspace...' : 'Enter Demo Workspace'}</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
               <Link
-                to="/auth?mode=register"
+                to={officialOrganization ? '/dashboard' : '/login'}
+                className="inline-flex items-center gap-2 rounded-md bg-teal-700 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-teal-800 whitespace-nowrap shrink-0"
+              >
+                <span>Organization Sign In</span>
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+              <Link
+                to="/register"
                 className="rounded-md border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
               >
                 Register Organization
               </Link>
               <Link
-                to="/auth"
-                className="px-3 py-2.5 text-sm font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0"
+                to="/demo"
+                className="rounded-md border border-amber-300 bg-amber-50 px-5 py-2.5 text-sm font-medium text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap shrink-0"
               >
-                Switch Demo Hospital
+                Explore Demo
               </Link>
             </div>
 
@@ -303,11 +293,14 @@ export function LandingPage() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 text-xs text-slate-500">
           <div>Healthcare Supply Chain Digital Twin · Open-Source Clinical Logistics Demonstration</div>
           <div className="flex items-center gap-4">
-            <Link to="/auth" className="hover:text-slate-900">
-              Hospital Login
+            <Link to="/login" className="hover:text-slate-900">
+              Organization Sign In
             </Link>
-            <Link to="/auth?mode=register" className="hover:text-slate-900">
-              Register Facility
+            <Link to="/register" className="hover:text-slate-900">
+              Register Organization
+            </Link>
+            <Link to="/demo" className="hover:text-slate-900">
+              Explore Demo
             </Link>
           </div>
         </div>

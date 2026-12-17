@@ -20,6 +20,185 @@ export const DEMO_HOSPITAL_ACCOUNTS = [
   { email: 'dispatch@redcrossdepot.org', orgName: 'New England Central Blood Depository', orgType: 'blood_bank', city: 'Providence' },
 ];
 
+export const SYNTHETIC_ORG_REGISTRATIONS = [
+  'REG-MA-HOSP-1001',
+  'REG-MA-BLD-2001',
+  'REG-MA-HOSP-1002',
+  'REG-MA-HOSP-1003',
+  'REG-MA-HOSP-1004',
+  'REG-RI-BLD-2002',
+  'REG-MA-HOSP-1005',
+  'REG-NH-HOSP-1006',
+  'REG-MA-BLD-2003',
+];
+
+const STANDARD_RESOURCE_CATALOG = [
+  {
+    name: 'Packed Red Blood Cells (O-)',
+    category: 'blood_product',
+    unit: 'units',
+    is_blood: 1,
+    blood_group: 'O-',
+    component: 'PRBC',
+    storage_type: 'cold_chain_2_8',
+    min_temp: 2.0,
+    max_temp: 6.0,
+    unit_cost: 245,
+    shelf_life: 42,
+  },
+  {
+    name: 'Packed Red Blood Cells (A+)',
+    category: 'blood_product',
+    unit: 'units',
+    is_blood: 1,
+    blood_group: 'A+',
+    component: 'PRBC',
+    storage_type: 'cold_chain_2_8',
+    min_temp: 2.0,
+    max_temp: 6.0,
+    unit_cost: 215,
+    shelf_life: 42,
+  },
+  {
+    name: 'Fresh Frozen Plasma (AB)',
+    category: 'blood_product',
+    unit: 'units',
+    is_blood: 1,
+    blood_group: 'AB',
+    component: 'FFP',
+    storage_type: 'ultra_cold_minus20',
+    min_temp: -30.0,
+    max_temp: -18.0,
+    unit_cost: 165,
+    shelf_life: 365,
+  },
+  {
+    name: 'Single-Donor Platelets (O+)',
+    category: 'blood_product',
+    unit: 'units',
+    is_blood: 1,
+    blood_group: 'O+',
+    component: 'Platelets',
+    storage_type: 'platelet_20_24',
+    min_temp: 20.0,
+    max_temp: 24.0,
+    unit_cost: 520,
+    shelf_life: 5,
+  },
+  {
+    name: 'Norepinephrine Bitartrate 4mg/4mL',
+    category: 'medicine',
+    unit: 'vials',
+    is_blood: 0,
+    blood_group: null,
+    component: null,
+    storage_type: 'ambient_15_25',
+    min_temp: 15.0,
+    max_temp: 25.0,
+    unit_cost: 18.5,
+    shelf_life: 360,
+  },
+  {
+    name: 'Insulin Glargine 100 IU/mL',
+    category: 'medicine',
+    unit: 'pens',
+    is_blood: 0,
+    blood_group: null,
+    component: null,
+    storage_type: 'cold_chain_2_8',
+    min_temp: 2.0,
+    max_temp: 8.0,
+    unit_cost: 42.0,
+    shelf_life: 180,
+  },
+  {
+    name: 'Meropenem 1g IV Vial',
+    category: 'medicine',
+    unit: 'vials',
+    is_blood: 0,
+    blood_group: null,
+    component: null,
+    storage_type: 'ambient_15_25',
+    min_temp: 15.0,
+    max_temp: 25.0,
+    unit_cost: 24.0,
+    shelf_life: 240,
+  },
+  {
+    name: 'Albumin Human 20% Solution',
+    category: 'medicine',
+    unit: 'bottles',
+    is_blood: 0,
+    blood_group: null,
+    component: null,
+    storage_type: 'cold_chain_2_8',
+    min_temp: 2.0,
+    max_temp: 8.0,
+    unit_cost: 88.0,
+    shelf_life: 180,
+  },
+];
+
+/**
+ * Initializes the official persistent database with reference catalog and logistics fleet
+ * without seeding synthetic organizations or demonstration records.
+ * Safely flags any legacy synthetic organizations already present in an existing database.
+ */
+export function initializeOfficialDatabase(db: DbInstance): void {
+  const runInit = db.transaction(() => {
+    const placeholders = SYNTHETIC_ORG_REGISTRATIONS.map(() => '?').join(', ');
+    db.prepare(
+      `UPDATE organizations SET is_synthetic = 1 WHERE registration_identifier IN (${placeholders}) AND is_synthetic = 0`
+    ).run(...SYNTHETIC_ORG_REGISTRATIONS);
+
+    const catCount = db.prepare('SELECT COUNT(*) as count FROM resource_catalog').get() as { count: number };
+    if (catCount.count === 0) {
+      const insertRes = db.prepare(`
+        INSERT INTO resource_catalog (
+          name, category, unit, is_blood_product, blood_group, component,
+          storage_type, min_temp_c, max_temp_c, default_unit_cost, standard_shelf_life_days
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const r of STANDARD_RESOURCE_CATALOG) {
+        insertRes.run(
+          r.name,
+          r.category,
+          r.unit,
+          r.is_blood,
+          r.blood_group,
+          r.component,
+          r.storage_type,
+          r.min_temp,
+          r.max_temp,
+          r.unit_cost,
+          r.shelf_life
+        );
+      }
+    }
+
+    const vehCount = db.prepare('SELECT COUNT(*) as count FROM vehicles').get() as { count: number };
+    if (vehCount.count === 0) {
+      const insertVehicle = db.prepare(`
+        INSERT INTO vehicles (
+          vehicle_code, name, vehicle_type, supported_storage_types_json,
+          min_temp_c, max_temp_c, capacity_units, current_lat, current_lng, status, is_synthetic
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', 0)
+      `);
+      insertVehicle.run('CRYO-VAN-01', 'CryoMed Sprinter 01', 'Refrigerated Medical Van', JSON.stringify(['cold_chain_2_8', 'ambient_15_25']), 2.0, 8.0, 250, 42.3685, -71.0865);
+      insertVehicle.run('CRYO-VAN-02', 'BioSafe Cold Courier 02', 'Dual-Zone Cold-Chain Van', JSON.stringify(['cold_chain_2_8', 'ultra_cold_minus20', 'ambient_15_25']), -30.0, 25.0, 300, 42.3551, -71.0656);
+      insertVehicle.run('PLT-AGIT-03', 'Apheresis Platelet Shuttle 03', 'Agitated 20-24C Platelet Carrier', JSON.stringify(['platelet_20_24', 'ambient_15_25']), 20.0, 24.0, 80, 42.3712, -71.101);
+      insertVehicle.run('ULTRA-FRZ-04', 'SubZero Plasma Transport 04', 'Ultra-Cold Freezer Van', JSON.stringify(['ultra_cold_minus20', 'cold_chain_2_8']), -30.0, 8.0, 180, 41.832, -71.415);
+      insertVehicle.run('AMB-MED-05', 'Regional Pharmacy Express 05', 'Climate-Controlled Ambient Van', JSON.stringify(['ambient_15_25']), 15.0, 25.0, 500, 42.275, -71.755);
+      insertVehicle.run('CRYO-VAN-06', 'Metro Emergency Blood Unit 06', 'Rapid Response Blood Van', JSON.stringify(['cold_chain_2_8', 'platelet_20_24']), 2.0, 24.0, 120, 42.255, -71.005);
+    }
+  });
+  runInit();
+}
+
+export function seedDemoDatabase(db: DbInstance, force = false): void {
+  seedDatabase(db, force);
+}
+
 export function seedDatabase(db: DbInstance, force = false): void {
   const existing = db.prepare('SELECT COUNT(*) as count FROM organizations').get() as { count: number };
   if (existing.count > 0 && !force) {
@@ -244,8 +423,8 @@ export function seedDatabase(db: DbInstance, force = false): void {
       INSERT INTO organizations (
         name, org_type, registration_identifier, city, state, address, latitude, longitude,
         contact_person, contact_phone, contact_email, verification_status, sharing_level,
-        share_surplus_publicly, share_requests_publicly, last_inventory_sync_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'verified', ?, ?, ?, ?)
+        share_surplus_publicly, share_requests_publicly, is_synthetic, last_inventory_sync_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'verified', ?, ?, ?, 1, ?)
     `);
 
     const insertUser = db.prepare(`

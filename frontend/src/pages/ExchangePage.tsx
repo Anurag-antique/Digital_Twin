@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, CheckCircle2, Info, XCircle } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { usePortalPath } from '../context/AuthContext.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 
 interface SurplusItem {
@@ -63,6 +64,7 @@ interface MatchResult {
 export function ExchangePage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const portalPath = usePortalPath();
   const initialRequestId = searchParams.get('requestId');
 
   const [surplusList, setSurplusList] = useState<SurplusItem[]>([]);
@@ -194,7 +196,7 @@ export function ExchangePage() {
           {feedback.type === 'success' && (
             <button
               type="button"
-              onClick={() => navigate('/transfers')}
+              onClick={() => navigate(portalPath('/transfers'))}
               className="ml-4 font-semibold underline whitespace-nowrap"
             >
               Open Transfers
@@ -316,7 +318,7 @@ export function ExchangePage() {
             {matchResult.requestId && (
               <button
                 type="button"
-                onClick={() => navigate(`/procurement?requestId=${matchResult.requestId}`)}
+                onClick={() => navigate(portalPath(`/procurement?requestId=${matchResult.requestId}`))}
                 className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 <span>Compare with Fresh Procurement</span>

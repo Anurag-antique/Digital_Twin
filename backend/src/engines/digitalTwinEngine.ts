@@ -12,9 +12,11 @@ export type TwinBroadcaster = (event: {
 
 export class DigitalTwinEngine {
   private broadcaster?: TwinBroadcaster;
+  private excludeSynthetic: boolean;
 
-  constructor(private db: DbInstance, broadcaster?: TwinBroadcaster) {
+  constructor(private db: DbInstance, broadcaster?: TwinBroadcaster, excludeSynthetic = false) {
     this.broadcaster = broadcaster;
+    this.excludeSynthetic = excludeSynthetic;
   }
 
   public setBroadcaster(broadcaster: TwinBroadcaster): void {
@@ -66,13 +68,17 @@ export class DigitalTwinEngine {
   }
 
   public getNetworkSnapshot(viewerOrgId: number) {
+    const syntheticFilter = this.excludeSynthetic ? 'AND is_synthetic = 0' : '';
+    const orgSyntheticFilter = this.excludeSynthetic ? 'AND o.is_synthetic = 0' : '';
+    const shipmentSyntheticFilter = this.excludeSynthetic ? 'AND o1.is_synthetic = 0 AND o2.is_synthetic = 0' : '';
+
     // Only verified organizations; never expose private inventory counts!
     const orgs = this.db
       .prepare(`
         SELECT id, name, org_type, city, state, latitude, longitude,
                sharing_level, share_surplus_publicly, share_requests_publicly, last_inventory_sync_at
         FROM organizations
-        WHERE verification_status = 'verified'
+        WHERE verification_status = 'verified' ${syntheticFilter}
       `)
       .all() as Array<{
       id: number;
@@ -101,6 +107,7 @@ export class DigitalTwinEngine {
         WHERE s.is_active = 1
           AND s.declared_quantity > 0
           AND o.verification_status = 'verified'
+          ${orgSyntheticFilter}
           AND o.sharing_level != 'private'
           AND (o.share_surplus_publicly = 1 OR o.id = ?)
           AND b.available_quantity >= b.safety_stock
@@ -118,6 +125,7 @@ export class DigitalTwinEngine {
         JOIN resource_catalog r ON r.id = rq.resource_id
         WHERE rq.status IN ('Pending', 'Matching', 'Matched', 'Awaiting Approval', 'Partially Fulfilled')
           AND o.verification_status = 'verified'
+          ${orgSyntheticFilter}
           AND ((rq.share_with_network = 1 AND o.share_requests_publicly = 1 AND o.sharing_level != 'private') OR rq.organization_id = ?)
       `)
       .all(viewerOrgId) as Array<Record<string, unknown>>;
@@ -138,6 +146,7 @@ export class DigitalTwinEngine {
         JOIN organizations o1 ON o1.id = sh.origin_org_id
         JOIN organizations o2 ON o2.id = sh.destination_org_id
         WHERE sh.status IN ('Preparing', 'Dispatched', 'In Transit', 'Delayed', 'Delivered', 'Condition Review Required')
+          ${shipmentSyntheticFilter}
       `)
       .all() as Array<{
       shipment_id: number;

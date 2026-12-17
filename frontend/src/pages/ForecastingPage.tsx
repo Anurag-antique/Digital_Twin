@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 import { AlertTriangle, Download, FileSpreadsheet, ShieldAlert, TrendingUp } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { usePortalPath } from '../context/AuthContext.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { DataProvenanceTag } from '../components/DataProvenanceTag.tsx';
 
@@ -79,6 +80,7 @@ interface ForecastingResponse {
 
 export function ForecastingPage() {
   const navigate = useNavigate();
+  const portalPath = usePortalPath();
   const [data, setData] = useState<ForecastingResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -191,7 +193,7 @@ export function ForecastingPage() {
         type: 'success',
         text: `Preventive request created for ${f.preventiveRecommendation.suggestedQuantity} ${f.unit} of ${f.resourceName}.`,
       });
-      navigate('/requests');
+      navigate(portalPath('/requests'));
     } catch (err) {
       setFeedback({ type: 'error', text: (err as Error).message });
     }

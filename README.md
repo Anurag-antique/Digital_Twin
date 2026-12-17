@@ -108,15 +108,28 @@ You can also run checks independently inside `frontend/` (`npm run lint`, `npm r
 - **Runtime Substitution**: Implemented in TypeScript on Node.js (`Express` + `better-sqlite3` + `ws`) instead of Python/FastAPI/PostgreSQL for portable execution without external database services.
 - **Google AI Studio Preview Note**: Because the backend no longer embeds Vite middleware or renders frontend HTML (strictly serving REST APIs and WebSockets on port `3000` while Vite serves the frontend on port `5173`), AI Studio's single-port (`3000`) preview iframe connects to the backend API server rather than port `5173`. Run `npm run dev` locally and open `http://localhost:5173` for the full interactive UI.
 
-## Pre-Verified Synthetic Demo Accounts
+## Geocoding Configuration (Local Development)
 
-All pre-verified demonstration organizations use password: **`DemoHospital#2026`**
+- By default `GEOCODING_PROVIDER=disabled`, keeping manual map pin placement and browser geolocation fully operational without external API calls.
+- To enable address lookup, set `GEOCODING_PROVIDER=nominatim` (or `photon`), `GEOCODING_BASE_URL`, and a compliant `GEOCODING_USER_AGENT` in `backend/.env`. All requests are globally rate-limited, cached, and restricted to India.
 
-| Organization | Type | City | Login Email |
-| :--- | :--- | :--- | :--- |
-| Metro General Hospital | Hospital | Boston | `ops@metrogeneral.org` |
-| St. Jude Regional Blood Bank | Blood Bank | Cambridge | `blood@stjudeblood.org` |
-| Mercy Trauma & Surgical Center | Hospital | Worcester | `supply@mercytrauma.org` *(Forecasting consent off)* |
-| Harborview Oncology Institute | Hospital | Quincy | `pharmacy@harborview.org` |
+## Official Portal vs. Isolated Demonstration Environment
+
+- **Official Portal (`/login`, `/register`, `/dashboard`, ...)**: Backed by the persistent SQLite database (`DB_PATH`). Newly registered facilities remain unverified until activated via the restricted backend maintenance endpoint. Synthetic demonstration organizations are excluded from official login, network maps, search, matching, and transfers.
+- **Demonstration Environment (`/demo`, `/demo/dashboard`, ...)**: Each demo session runs in its own isolated in-memory SQLite database (`:memory:`) seeded with a fresh synthetic dataset. All changes are temporary, persist across internal SPA navigation and synthetic organization switching, and reset automatically on a full browser page reload or via **Reset Demo**.
+- **Legacy Persistent Database Migration**: If an existing persistent `hsc_digital_twin.db` was previously seeded with synthetic organizations, startup automatically flags those legacy synthetic rows (`is_synthetic = 1`) without deleting any records so they are excluded from official queries and login while preserving all real organization data. To archive or remove flagged synthetic rows manually after backing up the database, inspect `SELECT id, name, registration_identifier FROM organizations WHERE is_synthetic = 1;`.
+
+## Approved Synthetic Demonstration Facilities
+
+Accessible via one-click launch on `/demo` (no manual password entry required):
+
+| Organization | Type | City |
+| :--- | :--- | :--- |
+| Metro General Hospital | Hospital | Boston |
+| St. Jude Regional Blood Bank | Blood Bank | Cambridge |
+| Mercy Trauma & Surgical Center | Hospital | Worcester *(Forecasting consent off)* |
+| Harborview Oncology Institute | Hospital | Quincy |
+| Northside Children's Hospital | Hospital | Lowell *(8-day history)* |
+| New England Central Blood Depository | Blood Bank | Providence |
 | Northside Children's Hospital | Hospital | Lowell | `ops@northsidechildrens.org` *(Insufficient history demo)* |
 | New England Central Blood Depository | Blood Bank | Providence | `dispatch@redcrossdepot.org` |

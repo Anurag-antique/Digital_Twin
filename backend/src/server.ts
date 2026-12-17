@@ -3,11 +3,16 @@ import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createDatabase } from './db/schema.ts';
-import { seedDatabase } from './db/seed.ts';
-import { DigitalTwinEngine } from './engines/digitalTwinEngine.ts';
+import { initializeOfficialDatabase } from './db/seed.ts';
+import {
+  createEnvironmentEngines,
+  DemoSessionManager,
+  EnvironmentContext,
+} from './db/demoSessionManager.ts';
 import { createApiRouter } from './routes/api.ts';
 import { verifySessionToken } from './auth/crypto.ts';
-import { parseCookies, SESSION_COOKIE_NAME } from './auth/middleware.ts';
+import { OFFICIAL_COOKIE_NAME, parseCookies } from './auth/middleware.ts';
+import type { GeocodingService } from './services/geocoding.ts';
 
 function getAllowedOrigins(): Set<string> {
   const configured = process.env.CORS_ORIGIN || 'http://localhost:5173,http://127.0.0.1:5173';
@@ -18,7 +23,11 @@ function getAllowedOrigins(): Set<string> {
   return new Set(list);
 }
 
-export async function createAppServer(options?: { dbPath?: string }) {
+export async function createAppServer(options?: {
+  dbPath?: string;
+  demoOptions?: { ttlMs?: number; maxSessions?: number; cleanupIntervalMs?: number };
+  services?: { geocodingService?: GeocodingService };
+}) {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
@@ -35,7 +44,7 @@ export async function createAppServer(options?: { dbPath?: string }) {
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type,Authorization,X-Requested-With,x-maintenance-key'
+        'Content-Type,Authorization,X-Requested-With,X-HSC-Env,x-maintenance-key'
       );
     }
     if (req.method === 'OPTIONS') {
@@ -46,12 +55,32 @@ export async function createAppServer(options?: { dbPath?: string }) {
   });
 
   const db = createDatabase(options?.dbPath);
-  seedDatabase(db);
+  initializeOfficialDatabase(db);
+
+  const demoManager = new DemoSessionManager(options?.demoOptions);
+  const officialSockets = new Set<WebSocket>();
+
+  const officialEngines = createEnvironmentEngines(
+    db,
+    (event) => {
+      const serialized = JSON.stringify(event);
+      for (const client of officialSockets) {
+        if (client.readyState === WebSocket.OPEN) {
+          client.send(serialized);
+        }
+      }
+    },
+    true
+  );
+
+  const officialCtx: EnvironmentContext = {
+    env: 'official',
+    db,
+    ...officialEngines,
+  };
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws/digital-twin' });
-
-  const authenticatedSockets = new Set<WebSocket>();
 
   wss.on('connection', (ws, req) => {
     try {
@@ -69,7 +98,7 @@ export async function createAppServer(options?: { dbPath?: string }) {
       const url = new URL(req.url || '/', 'http://localhost');
       const queryToken = url.searchParams.get('token');
       const cookies = parseCookies(req.headers.cookie);
-      const token = queryToken || cookies[SESSION_COOKIE_NAME];
+      const token = queryToken || cookies[OFFICIAL_COOKIE_NAME];
       const payload = token ? verifySessionToken(token) : null;
 
       if (!payload) {
@@ -77,37 +106,82 @@ export async function createAppServer(options?: { dbPath?: string }) {
         return;
       }
 
-      const orgRow = db
-        .prepare(`SELECT verification_status FROM organizations WHERE id = ?`)
-        .get(payload.orgId) as { verification_status: string } | undefined;
-      if (!orgRow || orgRow.verification_status !== 'verified') {
-        ws.close(4003, 'Organization not verified');
+      if (payload.env === 'demo') {
+        if (!payload.demoSessionId) {
+          ws.close(4001, 'Invalid demo session');
+          return;
+        }
+        const demoSession = demoManager.getSession(payload.demoSessionId);
+        if (!demoSession) {
+          ws.close(4001, 'Demo session expired or invalidated');
+          return;
+        }
+
+        const row = demoSession.db
+          .prepare(`
+            SELECT u.is_active, o.verification_status, o.is_synthetic
+            FROM users u
+            JOIN organizations o ON o.id = u.organization_id
+            WHERE u.id = ? AND o.id = ?
+          `)
+          .get(payload.userId, payload.orgId) as
+          | { is_active: number; verification_status: string; is_synthetic: number }
+          | undefined;
+
+        if (!row || row.is_active !== 1 || row.verification_status !== 'verified' || row.is_synthetic !== 1) {
+          ws.close(4003, 'Demo organization not authorized');
+          return;
+        }
+
+        demoSession.sockets.add(ws);
+        ws.send(
+          JSON.stringify({
+            type: 'twin:connected',
+            env: 'demo',
+            demoSessionId: demoSession.sessionId,
+            organizationId: payload.orgId,
+            timestamp: new Date().toISOString(),
+          })
+        );
+
+        ws.on('close', () => {
+          demoSession.sockets.delete(ws);
+        });
         return;
       }
 
-      authenticatedSockets.add(ws);
+      // Official WebSocket connection
+      const orgRow = db
+        .prepare(`
+          SELECT u.is_active, o.verification_status, o.is_synthetic
+          FROM users u
+          JOIN organizations o ON o.id = u.organization_id
+          WHERE u.id = ? AND o.id = ?
+        `)
+        .get(payload.userId, payload.orgId) as
+        | { is_active: number; verification_status: string; is_synthetic: number }
+        | undefined;
+
+      if (!orgRow || orgRow.is_active !== 1 || orgRow.verification_status !== 'verified' || orgRow.is_synthetic === 1) {
+        ws.close(4003, 'Organization not verified or unauthorized');
+        return;
+      }
+
+      officialSockets.add(ws);
       ws.send(
         JSON.stringify({
           type: 'twin:connected',
+          env: 'official',
           organizationId: payload.orgId,
           timestamp: new Date().toISOString(),
         })
       );
 
       ws.on('close', () => {
-        authenticatedSockets.delete(ws);
+        officialSockets.delete(ws);
       });
     } catch {
       ws.close(4000, 'Connection error');
-    }
-  });
-
-  const twinEngine = new DigitalTwinEngine(db, (event) => {
-    const serialized = JSON.stringify(event);
-    for (const client of authenticatedSockets) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(serialized);
-      }
     }
   });
 
@@ -120,9 +194,19 @@ export async function createAppServer(options?: { dbPath?: string }) {
     });
   });
 
-  app.use('/api', createApiRouter(db, twinEngine));
+  app.use('/api', createApiRouter(officialCtx, demoManager, options?.services));
 
-  return { app, server, db, twinEngine };
+  return {
+    app,
+    server,
+    db,
+    twinEngine: officialEngines.twinEngine,
+    demoManager,
+    close: () => {
+      demoManager.destroyAll();
+      db.close();
+    },
+  };
 }
 
 const isDirectRun =

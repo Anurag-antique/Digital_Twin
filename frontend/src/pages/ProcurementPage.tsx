@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertCircle, ArrowRight, CheckCircle2, Droplets, Scale } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { usePortalPath } from '../context/AuthContext.tsx';
 
 interface OpenRequest {
   id: number;
@@ -49,6 +50,7 @@ interface ProcurementComparison {
 export function ProcurementPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const portalPath = usePortalPath();
   const initialReqId = searchParams.get('requestId') || '';
 
   const [requests, setRequests] = useState<OpenRequest[]>([]);
@@ -222,7 +224,7 @@ export function ProcurementPage() {
 
               <button
                 type="button"
-                onClick={() => navigate(`/exchange?requestId=${comparison.requestId}`)}
+                onClick={() => navigate(portalPath(`/exchange?requestId=${comparison.requestId}`))}
                 className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-4 py-2 text-xs font-medium text-white hover:bg-teal-800 whitespace-nowrap"
               >
                 <span>Proceed to Exchange Matching</span>

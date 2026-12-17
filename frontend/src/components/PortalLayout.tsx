@@ -7,11 +7,13 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  FlaskConical,
   Globe2,
   LayoutDashboard,
   LogOut,
   Menu,
   Package,
+  RefreshCw,
   Scale,
   Search,
   Settings,
@@ -20,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
+import { ConfirmDialog } from './ConfirmDialog.tsx';
 
 interface NotificationItem {
   id: number;
@@ -38,16 +41,23 @@ interface SearchResults {
   networkSurplus: Array<{ id: number; declared_quantity: number; resource_name: string; unit: string; org_name: string }>;
 }
 
+interface DemoOrgOption {
+  email: string;
+  orgName: string;
+  orgType: 'hospital' | 'blood_bank';
+  city: string;
+}
+
 const NAV_ITEMS = [
-  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/inventory', label: 'Inventory', icon: Package },
-  { to: '/requests', label: 'Resource Requests', icon: ClipboardList },
-  { to: '/exchange', label: 'Resource Exchange', icon: ArrowLeftRight },
-  { to: '/procurement', label: 'Smart Procurement', icon: Scale },
-  { to: '/forecasting', label: 'Forecasting & Risk', icon: TrendingUp },
-  { to: '/digital-twin', label: 'Digital Twin Network', icon: Globe2 },
-  { to: '/transfers', label: 'Transfers & Tracking', icon: Activity },
-  { to: '/settings', label: 'Settings & Privacy', icon: Settings },
+  { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { path: '/inventory', label: 'Inventory', icon: Package },
+  { path: '/requests', label: 'Resource Requests', icon: ClipboardList },
+  { path: '/exchange', label: 'Resource Exchange', icon: ArrowLeftRight },
+  { path: '/procurement', label: 'Smart Procurement', icon: Scale },
+  { path: '/forecasting', label: 'Forecasting & Risk', icon: TrendingUp },
+  { path: '/digital-twin', label: 'Digital Twin Network', icon: Globe2 },
+  { path: '/transfers', label: 'Transfers & Tracking', icon: Activity },
+  { path: '/settings', label: 'Settings & Privacy', icon: Settings },
 ];
 
 const ROUTE_TITLES: Record<string, string> = {
@@ -62,8 +72,25 @@ const ROUTE_TITLES: Record<string, string> = {
   '/settings': 'Settings & Data Privacy',
 };
 
+function toPortalPath(path: string, isDemo: boolean): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  if (!isDemo) return normalized;
+  return normalized.startsWith('/demo/') ? normalized : `/demo${normalized}`;
+}
+
 export function PortalLayout({ children }: { children: React.ReactNode }) {
-  const { user, organization, logout, wsConnected, lastTwinEvent } = useAuth();
+  const {
+    user,
+    organization,
+    isDemo,
+    demoSessionId,
+    logout,
+    switchDemoOrg,
+    resetDemo,
+    exitDemo,
+    wsConnected,
+    lastTwinEvent,
+  } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -77,6 +104,12 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
 
+  // Demo controls state
+  const [demoOrgs, setDemoOrgs] = useState<DemoOrgOption[]>([]);
+  const [switchingOrg, setSwitchingOrg] = useState(false);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+
   const loadNotifications = async () => {
     try {
       const data = await apiRequest<{ notifications: NotificationItem[] }>('/api/notifications');
@@ -88,7 +121,21 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     loadNotifications();
-  }, [location.pathname, lastTwinEvent]);
+  }, [location.pathname, lastTwinEvent, organization?.id, demoSessionId]);
+
+  useEffect(() => {
+    if (!isDemo) {
+      setDemoOrgs([]);
+      return;
+    }
+    apiRequest<{ organizations?: DemoOrgOption[]; accounts?: DemoOrgOption[] }>('/api/demo/organizations', {
+      env: 'demo',
+    })
+      .then((data) => {
+        setDemoOrgs(data.organizations || data.accounts || []);
+      })
+      .catch(() => {});
+  }, [isDemo]);
 
   useEffect(() => {
     if (!searchQuery.trim()) {
@@ -108,7 +155,10 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
   }, [searchQuery]);
 
   const unreadCount = notifications.filter((n) => n.is_read === 0).length;
-  const currentTitle = ROUTE_TITLES[location.pathname] || 'Portal Workspace';
+  const baseRoutePath = location.pathname.startsWith('/demo/')
+    ? location.pathname.slice('/demo'.length)
+    : location.pathname;
+  const currentTitle = ROUTE_TITLES[baseRoutePath] || 'Portal Workspace';
   const orgTypeLabel =
     (organization?.org_type || organization?.orgType) === 'blood_bank' ? 'Blood Bank' : 'Hospital';
 
@@ -120,7 +170,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
       // ignore
     }
     setNotifOpen(false);
-    navigate(linkPath);
+    navigate(toPortalPath(linkPath, isDemo));
   };
 
   const markAllRead = async () => {
@@ -133,8 +183,33 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
   };
 
   const handleLogout = async () => {
-    await logout();
-    navigate('/');
+    if (isDemo) {
+      await exitDemo();
+      navigate('/demo');
+    } else {
+      await logout();
+      navigate('/');
+    }
+  };
+
+  const handleSwitchDemoOrg = async (orgEmail: string) => {
+    if (!orgEmail || orgEmail === user?.email) return;
+    setSwitchingOrg(true);
+    try {
+      await switchDemoOrg(orgEmail);
+    } finally {
+      setSwitchingOrg(false);
+    }
+  };
+
+  const handleConfirmResetDemo = async () => {
+    setResetting(true);
+    try {
+      await resetDemo();
+      setResetConfirmOpen(false);
+    } finally {
+      setResetting(false);
+    }
   };
 
   return (
@@ -156,7 +231,10 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
       >
         <div className="flex h-16 items-center justify-between border-b border-slate-800 px-4">
           {!collapsed && (
-            <Link to="/dashboard" className="font-display text-sm font-semibold tracking-tight text-white truncate">
+            <Link
+              to={toPortalPath('/dashboard', isDemo)}
+              className="font-display text-sm font-semibold tracking-tight text-white truncate"
+            >
               Healthcare Twin
             </Link>
           )}
@@ -181,10 +259,11 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
         <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label="Portal Navigation">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
+            const targetTo = toPortalPath(item.path, isDemo);
             return (
               <NavLink
-                key={item.to}
-                to={item.to}
+                key={targetTo}
+                to={targetTo}
                 onClick={() => setMobileOpen(false)}
                 className={({ isActive }) =>
                   `flex items-center gap-3 rounded-md px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
@@ -219,7 +298,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
             className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white whitespace-nowrap"
           >
             <LogOut className="h-4 w-4 shrink-0" />
-            {!collapsed && <span>Sign Out</span>}
+            {!collapsed && <span>{isDemo ? 'Exit Demo' : 'Sign Out'}</span>}
           </button>
         </div>
       </aside>
@@ -238,7 +317,9 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
               <Menu className="h-4 w-4" />
             </button>
             <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm">
-              <span className="hidden text-slate-400 sm:inline">Unified Portal</span>
+              <span className="hidden text-slate-400 sm:inline">
+                {isDemo ? 'Demo Portal' : 'Unified Portal'}
+              </span>
               <span className="hidden text-slate-300 sm:inline" aria-hidden="true">
                 /
               </span>
@@ -282,7 +363,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
                         type="button"
                         onClick={() => {
                           setSearchOpen(false);
-                          navigate('/inventory');
+                          navigate(toPortalPath('/inventory', isDemo));
                         }}
                         className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left hover:bg-slate-50"
                       >
@@ -300,7 +381,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
                         type="button"
                         onClick={() => {
                           setSearchOpen(false);
-                          navigate('/requests');
+                          navigate(toPortalPath('/requests', isDemo));
                         }}
                         className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left hover:bg-slate-50"
                       >
@@ -316,7 +397,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
                         type="button"
                         onClick={() => {
                           setSearchOpen(false);
-                          navigate('/exchange');
+                          navigate(toPortalPath('/exchange', isDemo));
                         }}
                         className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left hover:bg-slate-50"
                       >
@@ -436,7 +517,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
                   </div>
                   <div className="mt-2 space-y-1">
                     <Link
-                      to="/settings"
+                      to={toPortalPath('/settings', isDemo)}
                       onClick={() => setProfileOpen(false)}
                       className="block rounded px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                     >
@@ -447,7 +528,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
                       onClick={handleLogout}
                       className="block w-full rounded px-2 py-1.5 text-left text-xs font-medium text-red-600 hover:bg-red-50"
                     >
-                      Sign Out
+                      {isDemo ? 'Exit Demo' : 'Sign Out'}
                     </button>
                   </div>
                 </div>
@@ -456,20 +537,76 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        {/* Subtle Synthetic/Demo Disclosure Banner */}
-        <div className="border-b border-slate-200 bg-slate-100/70 px-4 py-1.5 text-xs text-slate-600 lg:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              Synthetic Demonstration Environment · Pre-verified hospitals &amp; simulated vehicle GPS/temperature telemetry are clearly labeled.
-            </span>
-            <span className="font-mono text-slate-500">
-              Org ID #{organization?.id} · {organization?.sharing_level || organization?.sharingLevel || 'matching_only'}
-            </span>
-          </div>
-        </div>
+        {/* Demo-only Persistent Environment Disclosure & Controls */}
+        {isDemo && (
+          <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-950 lg:px-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <FlaskConical className="h-4 w-4 shrink-0 text-amber-700" />
+                <span>
+                  <strong>Demonstration Environment:</strong> Synthetic data only. All changes are temporary, isolated to this session, and reset on page reload.
+                </span>
+              </div>
 
-        <main className="flex-1 p-4 lg:p-6">{children}</main>
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor="demo-org-switcher" className="sr-only">
+                  Switch synthetic organization
+                </label>
+                <select
+                  id="demo-org-switcher"
+                  value={user?.email || ''}
+                  disabled={switchingOrg || demoOrgs.length === 0}
+                  onChange={(e) => handleSwitchDemoOrg(e.target.value)}
+                  className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 focus:border-teal-600 focus:outline-none disabled:opacity-60"
+                >
+                  {demoOrgs.map((org) => (
+                    <option key={org.email} value={org.email}>
+                      {org.orgName} ({org.orgType === 'blood_bank' ? 'Blood Bank' : 'Hospital'})
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => setResetConfirmOpen(true)}
+                  disabled={resetting}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Reset Demo</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Exit Demo</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <main
+          key={isDemo ? `demo-${demoSessionId}-${organization?.id}` : `official-${organization?.id}`}
+          className="flex-1 p-4 lg:p-6"
+        >
+          {children}
+        </main>
       </div>
+
+      <ConfirmDialog
+        open={resetConfirmOpen}
+        title="Reset Demonstration Dataset"
+        description="This will discard all temporary changes made in this demo session and restore the original synthetic dataset for all demo facilities."
+        confirmLabel="Reset Demo"
+        variant="warning"
+        busy={resetting}
+        onConfirm={handleConfirmResetDemo}
+        onCancel={() => setResetConfirmOpen(false)}
+      />
     </div>
   );
 }

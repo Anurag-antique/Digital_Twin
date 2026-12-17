@@ -11,7 +11,7 @@ import {
 } from 'recharts';
 import { ArrowRight, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import { useAuth } from '../context/AuthContext.tsx';
+import { useAuth, usePortalPath } from '../context/AuthContext.tsx';
 import { DataProvenanceTag } from '../components/DataProvenanceTag.tsx';
 
 interface DashboardData {
@@ -75,6 +75,7 @@ interface DashboardData {
 
 export function DashboardPage() {
   const { lastTwinEvent } = useAuth();
+  const portalPath = usePortalPath();
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -143,13 +144,13 @@ export function DashboardPage() {
             <span>Refresh</span>
           </button>
           <Link
-            to="/inventory"
+            to={portalPath('/inventory')}
             className="rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
           >
             Manage Inventory
           </Link>
           <Link
-            to="/requests"
+            to={portalPath('/requests')}
             className="rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800 whitespace-nowrap"
           >
             New Resource Request
@@ -199,7 +200,7 @@ export function DashboardPage() {
           ) : (
             <>
               <div className="mt-1 text-sm font-semibold text-slate-700">Consent Disabled</div>
-              <Link to="/forecasting" className="mt-1 inline-block text-xs font-medium text-teal-700 hover:underline">
+              <Link to={portalPath('/forecasting')} className="mt-1 inline-block text-xs font-medium text-teal-700 hover:underline">
                 Enable local forecasting
               </Link>
             </>
@@ -245,7 +246,7 @@ export function DashboardPage() {
                 Upload your hospital&apos;s CSV/Excel usage history in Forecasting &amp; Risk Monitoring to view trends.
               </p>
               <Link
-                to="/forecasting"
+                to={portalPath('/forecasting')}
                 className="mt-3 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800"
               >
                 Upload Historical Usage
@@ -297,7 +298,7 @@ export function DashboardPage() {
                 </div>
                 <div className="mt-1 text-sm font-medium text-slate-900">{cs.resource_name}</div>
                 <Link
-                  to="/exchange"
+                  to={portalPath('/exchange')}
                   className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-teal-800 hover:underline"
                 >
                   <span>Find Compatible Surplus</span>
@@ -309,7 +310,7 @@ export function DashboardPage() {
             {data.priorityAlerts.slice(0, 4).map((alert) => (
               <Link
                 key={alert.id}
-                to={alert.link_path}
+                to={portalPath(alert.link_path)}
                 className="block rounded-md border border-slate-200 bg-white p-3 transition-colors hover:border-teal-500"
               >
                 <div className="flex items-center justify-between text-xs">
@@ -345,7 +346,7 @@ export function DashboardPage() {
           <h2 className="font-display text-base font-semibold text-slate-900">
             Recent Inventory Activity
           </h2>
-          <Link to="/inventory" className="text-xs font-medium text-teal-700 hover:underline">
+          <Link to={portalPath('/inventory')} className="text-xs font-medium text-teal-700 hover:underline">
             View All Batches
           </Link>
         </div>

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Plus, XCircle } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { usePortalPath } from '../context/AuthContext.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 
 interface CatalogResource {
@@ -32,6 +33,7 @@ interface ResourceRequestItem {
 
 export function RequestsPage() {
   const navigate = useNavigate();
+  const portalPath = usePortalPath();
   const [requests, setRequests] = useState<ResourceRequestItem[]>([]);
   const [catalog, setCatalog] = useState<CatalogResource[]>([]);
   const [loading, setLoading] = useState(true);
@@ -257,7 +259,7 @@ export function RequestsPage() {
                             <>
                               <button
                                 type="button"
-                                onClick={() => navigate(`/exchange?requestId=${r.id}`)}
+                                onClick={() => navigate(portalPath(`/exchange?requestId=${r.id}`))}
                                 className="inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-800 hover:bg-teal-100 whitespace-nowrap"
                               >
                                 <span>Find Match</span>
@@ -265,7 +267,7 @@ export function RequestsPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => navigate(`/procurement?requestId=${r.id}`)}
+                                onClick={() => navigate(portalPath(`/procurement?requestId=${r.id}`))}
                                 className="rounded border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                               >
                                 Compare

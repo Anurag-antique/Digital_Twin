@@ -50,7 +50,7 @@ export interface MatchResponse {
 }
 
 export class MatchingEngine {
-  constructor(private db: DbInstance) {}
+  constructor(private db: DbInstance, private excludeSynthetic = false) {}
 
   public findMatchesForRequest(requestId: number, requestingOrgId: number): MatchResponse {
     const reqRow = this.db
@@ -164,6 +164,7 @@ export class MatchingEngine {
     hoursUntilDeadline: number;
     urgency: string;
   }): MatchResponse {
+    const syntheticFilter = this.excludeSynthetic ? 'AND o.is_synthetic = 0' : '';
     // Only fetch explicitly declared active surpluses from non-private verified organizations
     const candidates = this.db
       .prepare(`
@@ -180,6 +181,7 @@ export class MatchingEngine {
           AND s.is_active = 1
           AND s.organization_id != ?
           AND o.verification_status = 'verified'
+          ${syntheticFilter}
           AND o.sharing_level != 'private'
       `)
       .all(input.resourceId, input.receivingOrgId) as Array<{

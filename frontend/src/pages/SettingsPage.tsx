@@ -42,7 +42,7 @@ interface AuditLogEntry {
 }
 
 export function SettingsPage() {
-  const { logout, refreshSession } = useAuth();
+  const { logout, exitDemo, isDemo, refreshSession } = useAuth();
   const navigate = useNavigate();
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -209,13 +209,18 @@ export function SettingsPage() {
         <button
           type="button"
           onClick={async () => {
-            await logout();
-            navigate('/');
+            if (isDemo) {
+              await exitDemo();
+              navigate('/demo');
+            } else {
+              await logout();
+              navigate('/');
+            }
           }}
           className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
         >
           <LogOut className="h-4 w-4" />
-          <span>Sign Out</span>
+          <span>{isDemo ? 'Exit Demo' : 'Sign Out'}</span>
         </button>
       </div>
 

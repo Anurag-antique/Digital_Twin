@@ -8,7 +8,9 @@
     "start": "tsx src/server.ts",
     "build": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "db:dev-verify": "tsx src/db/devVerifyPending.ts",
+    "db:clear-registered": "tsx src/db/clearRegisteredOrgs.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",

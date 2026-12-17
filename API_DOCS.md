@@ -6,14 +6,21 @@
 
 All protected endpoints derive the caller's `organizationId` and `userId` strictly from the verified server-side session token (`Authorization: Bearer` or `HttpOnly` session cookie with `X-Requested-With: HSC-DigitalTwin`). Never send or trust organization IDs from client parameters for ownership checks.
 
-## Authentication & Registration
+## Authentication, Registration & Demonstration Sessions
 - `GET /api/health` — Backend API health status.
-- `GET /api/public/demo-accounts` — Lists pre-verified synthetic hospital/blood bank accounts for demonstration.
-- `POST /api/auth/register` — Registers a new hospital or blood bank with `verification_status = 'unverified'`.
-- `POST /api/auth/login` — Authenticates verified accounts (`scrypt` + HMAC-SHA256 token).
-- `POST /api/auth/logout` — Clears session cookie.
-- `GET /api/auth/me` — Returns authenticated user and organization metadata.
-- `POST /api/maintenance/activate-organization` — Restricted backend maintenance endpoint guarded by `MAINTENANCE_ACTIVATION_KEY` header (`x-maintenance-key`).
+- `GET /api/public/auth-config` — Returns active verification mode (`automatic` | `administrative` | `unavailable`) without exposing secrets.
+- `POST /api/auth/register` — Registers a new official Indian hospital or blood bank (`is_synthetic = 0`). Automatically verifies in non-production when `MAINTENANCE_ACTIVATION_KEY` is unconfigured (`AUTO_VERIFIED_DEMO`), remains `unverified` when `MAINTENANCE_ACTIVATION_KEY` is set, and fails securely (`503`) in production if the key is missing.
+- `POST /api/auth/login` — Authenticates verified password accounts (`scrypt` + HMAC-SHA256 token with `env: 'official'`; blocks synthetic accounts).
+- `POST /api/public/geocode` — Rate-limited, cached India address geocoding endpoint using the configured `GEOCODING_PROVIDER`.
+- `POST /api/auth/logout` — Clears official session cookie (`hsc_dt_session`).
+- `GET /api/auth/me` — Returns authenticated official user and organization metadata (rejects demo tokens).
+- `POST /api/maintenance/activate-organization` — Restricted backend maintenance endpoint guarded by `MAINTENANCE_ACTIVATION_KEY` header (`x-maintenance-key`). Blocked for demo sessions.
+- `GET /api/demo/organizations` (alias: `GET /api/public/demo-accounts`) — Lists approved synthetic demonstration hospitals and blood banks (no passwords exposed).
+- `POST /api/demo/session` — Initializes an isolated in-memory SQLite demo session (`env: 'demo'`) seeded with a fresh synthetic dataset and sets `hsc_dt_demo_session`.
+- `POST /api/demo/switch` — Switches to another approved synthetic organization within the same temporary demo session database.
+- `POST /api/demo/reset` — Destroys the current demo session (closing WebSockets and invalidating old tokens) and initializes a fresh demo session.
+- `POST /api/demo/exit` — Destroys the active demo session and clears `hsc_dt_demo_session`.
+- `GET /api/demo/me` — Returns authenticated demo user, organization, and `sessionId` (rejects official tokens).
 
 ## Dashboard, Catalog & Authorized Search
 - `GET /api/catalog` — Returns standardized blood products and critical medicines.

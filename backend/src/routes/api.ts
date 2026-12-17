@@ -1,60 +1,423 @@
 import crypto from 'crypto';
 import express, { Request, Response } from 'express';
-import { DbInstance } from '../db/schema.ts';
-import { hashPassword, signSessionToken, verifyPassword } from '../auth/crypto.ts';
+import {
+  hashPassword,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken,
+} from '../auth/crypto.ts';
 import {
   clearSessionCookie,
   createAuthMiddleware,
+  DEMO_COOKIE_NAME,
+  extractTokenFromRequest,
+  OFFICIAL_COOKIE_NAME,
   setSessionCookie,
 } from '../auth/middleware.ts';
-import { DigitalTwinEngine } from '../engines/digitalTwinEngine.ts';
-import { ForecastingEngine } from '../engines/forecastingEngine.ts';
-import { MatchingEngine } from '../engines/matchingEngine.ts';
-import { ProcurementEngine } from '../engines/procurementEngine.ts';
-import { LogisticsEngine } from '../engines/logisticsEngine.ts';
+import { getConfiguredMaintenanceKey, getVerificationMode } from '../auth/verification.ts';
 import { evaluateInventoryAlerts, recordAuditLog } from '../engines/notificationEngine.ts';
 import { DEMO_HOSPITAL_ACCOUNTS } from '../db/seed.ts';
+import { GeocodingRateLimitError, GeocodingService } from '../services/geocoding.ts';
+import { validateIndiaCoordinates } from '../services/indiaBoundary.ts';
+import {
+  isPinConsistentWithState,
+  isValidIndianStateOrUT,
+  normalizeIndianPhone,
+  validateIndianPinCode,
+} from '../../../shared/india.ts';
+import type { DemoSessionManager, EnvironmentContext } from '../db/demoSessionManager.ts';
 
-// Simple in-memory login attempt rate limiter
+// Simple in-memory rate limiters
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+const demoSessionAttempts = new Map<string, { count: number; resetAt: number }>();
+const geocodeAttempts = new Map<string, { count: number; resetAt: number }>();
 
-function checkLoginRateLimit(key: string): boolean {
+function checkRateLimit(map: Map<string, { count: number; resetAt: number }>, key: string, max: number): boolean {
   const now = Date.now();
-  const rec = loginAttempts.get(key);
+  const rec = map.get(key);
   if (!rec || rec.resetAt < now) {
-    loginAttempts.set(key, { count: 1, resetAt: now + 60_000 });
+    map.set(key, { count: 1, resetAt: now + 60_000 });
     return true;
   }
-  if (rec.count >= 25) return false;
+  if (rec.count >= max) return false;
   rec.count += 1;
   return true;
 }
 
-export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
-  const router = express.Router();
-  const requireAuth = createAuthMiddleware(db);
+function checkLoginRateLimit(key: string): boolean {
+  return checkRateLimit(loginAttempts, key, 25);
+}
 
-  const forecastingEngine = new ForecastingEngine(db, twinEngine);
-  const matchingEngine = new MatchingEngine(db);
-  const procurementEngine = new ProcurementEngine(db, matchingEngine);
-  const logisticsEngine = new LogisticsEngine(db, twinEngine);
+function checkDemoRateLimit(key: string): boolean {
+  return checkRateLimit(demoSessionAttempts, key, 30);
+}
+
+function checkGeocodeRateLimit(key: string): boolean {
+  return checkRateLimit(geocodeAttempts, key, 15);
+}
+
+function parseCoordinate(value: unknown, min: number, max: number): number | null {
+  if (value === undefined || value === null) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < min || num > max) return null;
+  return num;
+}
+
+export function createApiRouter(
+  officialCtx: EnvironmentContext,
+  demoManager: DemoSessionManager,
+  services?: {
+    geocodingService?: GeocodingService;
+  }
+) {
+  const router = express.Router();
+  const geocodingService = services?.geocodingService || new GeocodingService();
+  const requireAuth = createAuthMiddleware(officialCtx, demoManager);
+  const requireOfficialAuth = createAuthMiddleware(officialCtx, demoManager, { requiredEnv: 'official' });
+  const requireDemoAuth = createAuthMiddleware(officialCtx, demoManager, { requiredEnv: 'demo' });
 
   // Healthcheck
   router.get('/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok', runtime: 'express-sqlite', timestamp: new Date().toISOString() });
   });
 
-  // Public demo accounts list (no credentials exposed)
-  router.get('/public/demo-accounts', (_req: Request, res: Response) => {
+  // Safe public auth configuration (never exposes secrets or keys)
+  router.get('/public/auth-config', (_req: Request, res: Response) => {
+    res.json({ verificationMode: getVerificationMode() });
+  });
+
+  // Public demo organizations list (no credentials or passwords exposed)
+  router.get('/demo/organizations', (_req: Request, res: Response) => {
     res.json({
-      accounts: DEMO_HOSPITAL_ACCOUNTS,
-      note: 'Pre-verified synthetic organizations for cross-hospital demonstration.',
+      organizations: DEMO_HOSPITAL_ACCOUNTS,
+      note: 'Pre-verified synthetic organizations for isolated, temporary demonstration sessions.',
     });
   });
 
-  // Public registration (remains unverified until backend maintenance activation)
+  // Backward-compatible alias
+  router.get('/public/demo-accounts', (_req: Request, res: Response) => {
+    res.json({
+      accounts: DEMO_HOSPITAL_ACCOUNTS,
+      organizations: DEMO_HOSPITAL_ACCOUNTS,
+      note: 'Pre-verified synthetic organizations for isolated, temporary demonstration sessions.',
+    });
+  });
+
+  // Initialize a fresh, isolated in-memory demo session
+  router.post('/demo/session', (req: Request, res: Response) => {
+    const ipKey = req.ip || 'local';
+    if (!checkDemoRateLimit(ipKey)) {
+      res.status(429).json({ error: 'Too many demo session requests. Please wait a minute.' });
+      return;
+    }
+
+    const requestedEmail = String(req.body?.orgEmail || 'ops@metrogeneral.org')
+      .trim()
+      .toLowerCase();
+
+    const isApproved = DEMO_HOSPITAL_ACCOUNTS.some((acc) => acc.email.toLowerCase() === requestedEmail);
+    if (!isApproved) {
+      res.status(400).json({ error: 'Selected organization is not an approved synthetic demonstration facility.' });
+      return;
+    }
+
+    let session;
+    try {
+      session = demoManager.createSession();
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message || 'Unable to initialize demonstration session.' });
+      return;
+    }
+
+    const row = session.db
+      .prepare(`
+        SELECT u.id as user_id, u.email, u.full_name, u.role_title, u.is_active,
+               o.id as org_id, o.name as org_name, o.org_type, o.verification_status,
+               o.city, o.state, o.sharing_level
+        FROM users u
+        JOIN organizations o ON o.id = u.organization_id
+        WHERE u.email = ? AND o.is_synthetic = 1 AND o.verification_status = 'verified'
+      `)
+      .get(requestedEmail) as
+      | {
+          user_id: number;
+          email: string;
+          full_name: string;
+          role_title: string;
+          is_active: number;
+          org_id: number;
+          org_name: string;
+          org_type: 'hospital' | 'blood_bank';
+          verification_status: string;
+          city: string;
+          state: string;
+          sharing_level: string;
+        }
+      | undefined;
+
+    if (!row || row.is_active !== 1) {
+      demoManager.destroySession(session.sessionId);
+      res.status(404).json({ error: 'Synthetic demonstration organization not found.' });
+      return;
+    }
+
+    const token = signSessionToken({
+      userId: row.user_id,
+      orgId: row.org_id,
+      email: row.email,
+      env: 'demo',
+      demoSessionId: session.sessionId,
+    });
+
+    setSessionCookie(res, req, token, DEMO_COOKIE_NAME);
+    recordAuditLog(session.db, row.org_id, row.user_id, 'demo_session_started', 'organization', row.org_id, {
+      demoSessionId: session.sessionId,
+      email: row.email,
+    });
+
+    res.status(201).json({
+      token,
+      sessionId: session.sessionId,
+      env: 'demo',
+      user: {
+        id: row.user_id,
+        email: row.email,
+        fullName: row.full_name,
+        roleTitle: row.role_title,
+      },
+      organization: {
+        id: row.org_id,
+        name: row.org_name,
+        orgType: row.org_type,
+        city: row.city,
+        state: row.state,
+        verificationStatus: row.verification_status,
+        sharingLevel: row.sharing_level,
+      },
+    });
+  });
+
+  // Switch synthetic organization within the SAME temporary demo session
+  router.post('/demo/switch', requireDemoAuth, (req: Request, res: Response) => {
+    const demoSession = req.envCtx!;
+    const targetEmail = String(req.body?.orgEmail || '')
+      .trim()
+      .toLowerCase();
+
+    const isApproved = DEMO_HOSPITAL_ACCOUNTS.some((acc) => acc.email.toLowerCase() === targetEmail);
+    if (!isApproved) {
+      res.status(400).json({ error: 'Selected organization is not an approved synthetic demonstration facility.' });
+      return;
+    }
+
+    const row = demoSession.db
+      .prepare(`
+        SELECT u.id as user_id, u.email, u.full_name, u.role_title, u.is_active,
+               o.id as org_id, o.name as org_name, o.org_type, o.verification_status,
+               o.city, o.state, o.sharing_level
+        FROM users u
+        JOIN organizations o ON o.id = u.organization_id
+        WHERE u.email = ? AND o.is_synthetic = 1 AND o.verification_status = 'verified'
+      `)
+      .get(targetEmail) as
+      | {
+          user_id: number;
+          email: string;
+          full_name: string;
+          role_title: string;
+          is_active: number;
+          org_id: number;
+          org_name: string;
+          org_type: 'hospital' | 'blood_bank';
+          verification_status: string;
+          city: string;
+          state: string;
+          sharing_level: string;
+        }
+      | undefined;
+
+    if (!row || row.is_active !== 1) {
+      res.status(404).json({ error: 'Target synthetic organization not found in demo session.' });
+      return;
+    }
+
+    const token = signSessionToken({
+      userId: row.user_id,
+      orgId: row.org_id,
+      email: row.email,
+      env: 'demo',
+      demoSessionId: req.auth!.demoSessionId!,
+    });
+
+    setSessionCookie(res, req, token, DEMO_COOKIE_NAME);
+    recordAuditLog(demoSession.db, row.org_id, row.user_id, 'demo_org_switched', 'organization', row.org_id, {
+      fromOrgId: req.auth!.orgId,
+      toOrgId: row.org_id,
+    });
+
+    res.json({
+      token,
+      sessionId: req.auth!.demoSessionId,
+      env: 'demo',
+      user: {
+        id: row.user_id,
+        email: row.email,
+        fullName: row.full_name,
+        roleTitle: row.role_title,
+      },
+      organization: {
+        id: row.org_id,
+        name: row.org_name,
+        orgType: row.org_type,
+        city: row.city,
+        state: row.state,
+        verificationStatus: row.verification_status,
+        sharingLevel: row.sharing_level,
+      },
+    });
+  });
+
+  // Reset Demo: destroys the old session (invalidating old tokens & WS) and initializes a fresh one
+  router.post('/demo/reset', requireDemoAuth, (req: Request, res: Response) => {
+    const oldSessionId = req.auth!.demoSessionId!;
+    const targetEmail = String(req.body?.orgEmail || req.auth!.email || 'ops@metrogeneral.org')
+      .trim()
+      .toLowerCase();
+
+    const isApproved = DEMO_HOSPITAL_ACCOUNTS.some((acc) => acc.email.toLowerCase() === targetEmail);
+    const effectiveEmail = isApproved ? targetEmail : 'ops@metrogeneral.org';
+
+    demoManager.destroySession(oldSessionId);
+    const newSession = demoManager.createSession();
+
+    const row = newSession.db
+      .prepare(`
+        SELECT u.id as user_id, u.email, u.full_name, u.role_title, u.is_active,
+               o.id as org_id, o.name as org_name, o.org_type, o.verification_status,
+               o.city, o.state, o.sharing_level
+        FROM users u
+        JOIN organizations o ON o.id = u.organization_id
+        WHERE u.email = ? AND o.is_synthetic = 1 AND o.verification_status = 'verified'
+      `)
+      .get(effectiveEmail) as {
+      user_id: number;
+      email: string;
+      full_name: string;
+      role_title: string;
+      is_active: number;
+      org_id: number;
+      org_name: string;
+      org_type: 'hospital' | 'blood_bank';
+      verification_status: string;
+      city: string;
+      state: string;
+      sharing_level: string;
+    };
+
+    const token = signSessionToken({
+      userId: row.user_id,
+      orgId: row.org_id,
+      email: row.email,
+      env: 'demo',
+      demoSessionId: newSession.sessionId,
+    });
+
+    setSessionCookie(res, req, token, DEMO_COOKIE_NAME);
+    recordAuditLog(newSession.db, row.org_id, row.user_id, 'demo_session_reset', 'organization', row.org_id, {
+      previousSessionId: oldSessionId,
+      newSessionId: newSession.sessionId,
+    });
+
+    res.json({
+      token,
+      sessionId: newSession.sessionId,
+      env: 'demo',
+      user: {
+        id: row.user_id,
+        email: row.email,
+        fullName: row.full_name,
+        roleTitle: row.role_title,
+      },
+      organization: {
+        id: row.org_id,
+        name: row.org_name,
+        orgType: row.org_type,
+        city: row.city,
+        state: row.state,
+        verificationStatus: row.verification_status,
+        sharingLevel: row.sharing_level,
+      },
+    });
+  });
+
+  // Exit Demo: explicitly destroys the demo session and clears demo cookie
+  router.post('/demo/exit', (req: Request, res: Response) => {
+    const { token } = extractTokenFromRequest(req, 'demo');
+    if (token) {
+      const payload = verifySessionToken(token);
+      if (payload?.env === 'demo' && payload.demoSessionId) {
+        demoManager.destroySession(payload.demoSessionId);
+      }
+    }
+    clearSessionCookie(res, req, DEMO_COOKIE_NAME);
+    res.json({ ok: true });
+  });
+
+  // Configurable, rate-limited India address geocoding
+  router.post('/public/geocode', async (req: Request, res: Response) => {
+    const ipKey = req.ip || 'local';
+    if (!checkGeocodeRateLimit(ipKey)) {
+      res.status(429).json({ error: 'Too many geocoding requests. Please wait a minute or place the pin manually.' });
+      return;
+    }
+
+    const { orgName, streetAddress, city, state, pinCode } = req.body || {};
+    if (!streetAddress || !city || !state || !pinCode) {
+      res.status(400).json({ error: 'Street address, city/town/village, state/UT, and PIN code are required.' });
+      return;
+    }
+    if (!isValidIndianStateOrUT(String(state))) {
+      res.status(400).json({ error: 'Please select a valid Indian State or Union Territory.' });
+      return;
+    }
+    if (!validateIndianPinCode(String(pinCode))) {
+      res.status(400).json({ error: 'Please enter a valid 6-digit Indian PIN code.' });
+      return;
+    }
+
+    try {
+      const result = await geocodingService.searchIndiaAddress({
+        orgName: orgName ? String(orgName) : undefined,
+        streetAddress: String(streetAddress),
+        city: String(city),
+        state: String(state),
+        pinCode: String(pinCode),
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof GeocodingRateLimitError) {
+        res.status(429).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({ error: (err as Error).message || 'Geocoding service is currently unavailable.' });
+    }
+  });
+
+  // Public registration (official database only; verification depends on MAINTENANCE_ACTIVATION_KEY)
   router.post('/auth/register', (req: Request, res: Response) => {
     try {
+      const verificationMode = getVerificationMode();
+      if (verificationMode === 'unavailable') {
+        res.status(503).json({
+          error: 'Organization registration is unavailable because administrative verification is not configured on this server.',
+        });
+        return;
+      }
+
+      const targetVerificationStatus = verificationMode === 'automatic' ? 'verified' : 'unverified';
+
       const {
         orgName,
         orgType,
@@ -62,14 +425,23 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
         city,
         state,
         address,
+        pinCode,
         latitude,
         longitude,
+        locationMethod,
+        locationConfirmed,
+        locationAccuracyM,
+        geocodedState,
+        geocodedPinCode,
+        representativeName,
         contactPerson,
         contactPhone,
         email,
         password,
         fullName,
       } = req.body || {};
+
+      const resolvedRepName = String(representativeName || fullName || contactPerson || '').trim();
 
       if (
         !orgName ||
@@ -78,16 +450,68 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
         !city ||
         !state ||
         !address ||
-        !contactPerson ||
-        !contactPhone ||
-        !email ||
-        !password ||
-        !fullName
+        !pinCode ||
+        !resolvedRepName ||
+        !contactPhone
       ) {
-        res.status(400).json({ error: 'All organization and account fields are required.' });
+        res.status(400).json({ error: 'All organization, address, and representative fields are required.' });
         return;
       }
 
+      const cleanState = String(state).trim();
+      if (!isValidIndianStateOrUT(cleanState)) {
+        res.status(400).json({ error: 'Please select a valid Indian State or Union Territory.' });
+        return;
+      }
+
+      const cleanPinCode = String(pinCode).trim();
+      if (!validateIndianPinCode(cleanPinCode)) {
+        res.status(400).json({ error: 'Valid 6-digit Indian PIN code is required.' });
+        return;
+      }
+
+      const normalizedPhone = normalizeIndianPhone(String(contactPhone));
+      if (!normalizedPhone) {
+        res.status(400).json({ error: 'Valid Indian mobile or landline phone number (+91) is required.' });
+        return;
+      }
+
+      const lat = parseCoordinate(latitude, -90, 90);
+      const lng = parseCoordinate(longitude, -180, 180);
+      if (lat === null || lng === null) {
+        res.status(400).json({ error: 'Valid geographical coordinates are required.' });
+        return;
+      }
+
+      const boundary = validateIndiaCoordinates(lat, lng);
+      if (!boundary.valid) {
+        res.status(400).json({
+          error: boundary.reason || 'Selected facility coordinates must be within India.',
+        });
+        return;
+      }
+
+      if (locationConfirmed !== true) {
+        res.status(400).json({
+          error: 'You must confirm that the marked location represents the actual healthcare facility.',
+        });
+        return;
+      }
+
+      const validLocationMethods = ['geocoded', 'manual_pin', 'browser_geolocation'];
+      const cleanLocationMethod = validLocationMethods.includes(String(locationMethod))
+        ? String(locationMethod)
+        : 'manual_pin';
+
+      const parsedAccuracy =
+        locationAccuracyM !== undefined && locationAccuracyM !== null && Number.isFinite(Number(locationAccuracyM))
+          ? Math.max(0, Number(locationAccuracyM))
+          : null;
+
+      if (!email || !password) {
+        res.status(400).json({ error: 'Official email and password are required.' });
+        return;
+      }
       const cleanEmail = String(email).trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
         res.status(400).json({ error: 'Valid email address is required.' });
@@ -97,60 +521,94 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
         res.status(400).json({ error: 'Password must be at least 8 characters.' });
         return;
       }
-
-      const lat = Number(latitude) || 42.3601;
-      const lng = Number(longitude) || -71.0589;
-      if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-        res.status(400).json({ error: 'Invalid geographic coordinates.' });
-        return;
-      }
-
       const passwordHash = hashPassword(String(password));
 
-      const createTx = db.transaction(() => {
-        const dupEmail = db.prepare(`SELECT id FROM users WHERE email = ?`).get(cleanEmail);
+      // Compute independent administrative review flags (applicant confirmation never grants verification)
+      const reviewReasons: string[] = [];
+      if (boundary.ambiguousBoundary) {
+        reviewReasons.push('Coordinates fall near an Indian border or coastal boundary buffer.');
+      }
+      if (!isPinConsistentWithState(cleanPinCode, cleanState)) {
+        reviewReasons.push(`PIN code ${cleanPinCode} prefix does not typically match ${cleanState}.`);
+      }
+      if (geocodedState && String(geocodedState).trim().toLowerCase() !== cleanState.toLowerCase()) {
+        reviewReasons.push(`Geocoded state (${geocodedState}) differs from selected state (${cleanState}).`);
+      }
+      if (geocodedPinCode && String(geocodedPinCode).trim() !== cleanPinCode) {
+        reviewReasons.push(`Geocoded PIN (${geocodedPinCode}) differs from entered PIN (${cleanPinCode}).`);
+      }
+      if (parsedAccuracy !== null && parsedAccuracy > 1000) {
+        reviewReasons.push(`Browser geolocation accuracy was low (${Math.round(parsedAccuracy)}m).`);
+      }
+
+      const locationReviewFlag = reviewReasons.length > 0 ? 1 : 0;
+      const locationVerificationStatus = locationReviewFlag ? 'flagged' : 'unverified';
+      const locationReviewNote = reviewReasons.length > 0 ? reviewReasons.join(' ') : null;
+
+      const officialDb = officialCtx.db;
+
+      const createTx = officialDb.transaction(() => {
+        const dupEmail = officialDb.prepare(`SELECT id FROM users WHERE email = ?`).get(cleanEmail);
         if (dupEmail) throw new Error('An account with this email already exists.');
 
-        const dupReg = db
+        const dupReg = officialDb
           .prepare(`SELECT id FROM organizations WHERE registration_identifier = ?`)
           .get(String(registrationIdentifier).trim());
         if (dupReg) throw new Error('Registration identifier is already registered.');
 
-        const orgRes = db
+        const orgRes = officialDb
           .prepare(`
             INSERT INTO organizations (
-              name, org_type, registration_identifier, city, state, address, latitude, longitude,
-              contact_person, contact_phone, contact_email, verification_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unverified')
+              name, org_type, registration_identifier, city, state, address, pin_code, country,
+              latitude, longitude, location_method, location_confirmed, location_verification_status,
+              location_accuracy_m, location_review_flag, location_review_note,
+              contact_person, contact_phone, contact_email, verification_status, is_synthetic
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'India', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 0)
           `)
           .run(
             String(orgName).trim(),
             orgType,
             String(registrationIdentifier).trim(),
             String(city).trim(),
-            String(state).trim(),
+            cleanState,
             String(address).trim(),
+            cleanPinCode,
             lat,
             lng,
-            String(contactPerson).trim(),
-            String(contactPhone).trim(),
-            cleanEmail
+            cleanLocationMethod,
+            locationVerificationStatus,
+            parsedAccuracy,
+            locationReviewFlag,
+            locationReviewNote,
+            resolvedRepName,
+            normalizedPhone,
+            cleanEmail,
+            targetVerificationStatus
           );
         const orgId = Number(orgRes.lastInsertRowid);
 
-        db.prepare(`
+        officialDb.prepare(`
           INSERT INTO users (organization_id, email, password_hash, full_name, role_title)
-          VALUES (?, ?, ?, ?, 'Supply Chain Coordinator')
-        `).run(orgId, cleanEmail, passwordHash, String(fullName).trim());
+          VALUES (?, ?, ?, ?, 'Authorized Representative')
+        `).run(orgId, cleanEmail, passwordHash, resolvedRepName);
 
-        db.prepare(`
+        officialDb.prepare(`
           INSERT INTO forecasting_consents (organization_id, consented, notes)
           VALUES (?, 0, 'Consent not yet configured.')
         `).run(orgId);
 
-        recordAuditLog(db, orgId, null, 'organization_registered', 'organization', orgId, {
-          verification_status: 'unverified',
+        recordAuditLog(officialDb, orgId, null, 'organization_registered', 'organization', orgId, {
+          verification_status: targetVerificationStatus,
+          location_method: cleanLocationMethod,
+          location_verification_status: locationVerificationStatus,
+          location_review_flag: locationReviewFlag,
         });
+
+        if (verificationMode === 'automatic') {
+          recordAuditLog(officialDb, orgId, null, 'AUTO_VERIFIED_DEMO', 'organization', orgId, {
+            verification_status: 'verified',
+          });
+        }
 
         return orgId;
       });
@@ -158,20 +616,42 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
       const orgId = createTx();
       res.status(201).json({
         organizationId: orgId,
-        verificationStatus: 'unverified',
+        verificationStatus: targetVerificationStatus,
+        verificationMode,
+        locationVerificationStatus,
+        locationReviewFlag: Boolean(locationReviewFlag),
         message:
-          'Registration submitted. Newly registered organizations remain unverified until activated via the restricted backend maintenance mechanism.',
+          verificationMode === 'automatic'
+            ? 'Organization registered and automatically verified. You can sign in immediately.'
+            : 'Organization registration submitted successfully. Your facility is currently pending administrative verification and will be enabled for sign-in once reviewed.',
       });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
   });
 
-  // Restricted backend maintenance activation (not exposed via privileged web user accounts)
+  // Restricted backend maintenance activation (official database only; blocked for demo sessions)
   router.post('/maintenance/activate-organization', (req: Request, res: Response) => {
-    const configuredKey = process.env.MAINTENANCE_ACTIVATION_KEY;
+    const { token } = extractTokenFromRequest(req);
+    if (token) {
+      const payload = verifySessionToken(token);
+      if (payload?.env === 'demo') {
+        res.status(403).json({ error: 'Demonstration sessions cannot access maintenance activation endpoints.' });
+        return;
+      }
+    }
+    if (req.headers['x-hsc-env'] === 'demo') {
+      res.status(403).json({ error: 'Demonstration sessions cannot access maintenance activation endpoints.' });
+      return;
+    }
+
+    const configuredKey = getConfiguredMaintenanceKey();
     if (!configuredKey) {
-      res.status(503).json({ error: 'Maintenance activation key is not configured on the server.' });
+      if (process.env.NODE_ENV === 'production') {
+        res.status(503).json({ error: 'Maintenance activation key is not configured on the server.' });
+      } else {
+        res.status(404).json({ error: 'Maintenance activation endpoint is disabled.' });
+      }
       return;
     }
     const providedKey = String(req.headers['x-maintenance-key'] || '');
@@ -182,23 +662,24 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
       return;
     }
 
+    const officialDb = officialCtx.db;
     const { organizationId, status } = req.body || {};
     const targetStatus = status === 'suspended' ? 'suspended' : 'verified';
-    const info = db
-      .prepare(`UPDATE organizations SET verification_status = ? WHERE id = ?`)
+    const info = officialDb
+      .prepare(`UPDATE organizations SET verification_status = ? WHERE id = ? AND is_synthetic = 0`)
       .run(targetStatus, Number(organizationId));
 
     if (info.changes === 0) {
       res.status(404).json({ error: 'Organization not found.' });
       return;
     }
-    recordAuditLog(db, Number(organizationId), null, 'maintenance_activation', 'organization', Number(organizationId), {
+    recordAuditLog(officialDb, Number(organizationId), null, 'maintenance_activation', 'organization', Number(organizationId), {
       verification_status: targetStatus,
     });
     res.json({ organizationId: Number(organizationId), verificationStatus: targetStatus });
   });
 
-  // Login
+  // Official Login (blocks synthetic demo accounts)
   router.post('/auth/login', (req: Request, res: Response) => {
     const ipKey = req.ip || 'local';
     if (!checkLoginRateLimit(ipKey)) {
@@ -213,11 +694,12 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
     }
 
     const cleanEmail = String(email).trim().toLowerCase();
-    const row = db
+    const officialDb = officialCtx.db;
+    const row = officialDb
       .prepare(`
         SELECT u.id as user_id, u.email, u.password_hash, u.full_name, u.role_title, u.is_active,
                o.id as org_id, o.name as org_name, o.org_type, o.verification_status,
-               o.city, o.state, o.sharing_level
+               o.city, o.state, o.sharing_level, o.is_synthetic
         FROM users u
         JOIN organizations o ON o.id = u.organization_id
         WHERE u.email = ?
@@ -237,10 +719,30 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
           city: string;
           state: string;
           sharing_level: string;
+          is_synthetic: number;
         }
       | undefined;
 
-    if (!row || !verifyPassword(String(password), row.password_hash)) {
+    if (!row) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    if (row.is_synthetic === 1) {
+      res.status(403).json({
+        error: 'Synthetic demonstration accounts cannot sign in to the official portal. Please use the Demonstration Environment.',
+      });
+      return;
+    }
+
+    if (!row.password_hash || row.password_hash.startsWith('!')) {
+      res.status(403).json({
+        error: 'Password authentication is not enabled for this account.',
+      });
+      return;
+    }
+
+    if (!verifyPassword(String(password), row.password_hash)) {
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
@@ -252,25 +754,27 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
     if (row.verification_status !== 'verified') {
       res.status(403).json({
-        error: `Organization "${row.org_name}" is currently ${row.verification_status}. Access requires backend verification.`,
+        error: `Organization "${row.org_name}" is currently ${row.verification_status}. Access requires administrative verification.`,
         verificationStatus: row.verification_status,
       });
       return;
     }
 
-    db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(row.user_id);
+    officialDb.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(row.user_id);
 
     const token = signSessionToken({
       userId: row.user_id,
       orgId: row.org_id,
       email: row.email,
+      env: 'official',
     });
 
-    setSessionCookie(res, req, token);
-    recordAuditLog(db, row.org_id, row.user_id, 'user_login', 'user', row.user_id, { email: row.email });
+    setSessionCookie(res, req, token, OFFICIAL_COOKIE_NAME);
+    recordAuditLog(officialDb, row.org_id, row.user_id, 'user_login', 'user', row.user_id, { email: row.email });
 
     res.json({
       token,
+      env: 'official',
       user: {
         id: row.user_id,
         email: row.email,
@@ -290,12 +794,13 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/auth/logout', (req: Request, res: Response) => {
-    clearSessionCookie(res, req);
+    clearSessionCookie(res, req, OFFICIAL_COOKIE_NAME);
     res.json({ ok: true });
   });
 
-  router.get('/auth/me', requireAuth, (req: Request, res: Response) => {
+  router.get('/auth/me', requireOfficialAuth, (req: Request, res: Response) => {
     const auth = req.auth!;
+    const { db } = req.envCtx!;
     const org = db
       .prepare(`
         SELECT id, name, org_type, registration_identifier, city, state, address,
@@ -310,17 +815,39 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
       .prepare(`SELECT id, email, full_name, role_title, last_login_at FROM users WHERE id = ?`)
       .get(auth.userId) as Record<string, unknown>;
 
-    res.json({ user, organization: org });
+    res.json({ user, organization: org, env: 'official' });
+  });
+
+  router.get('/demo/me', requireDemoAuth, (req: Request, res: Response) => {
+    const auth = req.auth!;
+    const { db } = req.envCtx!;
+    const org = db
+      .prepare(`
+        SELECT id, name, org_type, registration_identifier, city, state, address,
+               latitude, longitude, contact_person, contact_phone, contact_email,
+               verification_status, sharing_level, share_surplus_publicly, share_requests_publicly,
+               notification_prefs_json, last_inventory_sync_at
+        FROM organizations WHERE id = ?
+      `)
+      .get(auth.orgId) as Record<string, unknown>;
+
+    const user = db
+      .prepare(`SELECT id, email, full_name, role_title, last_login_at FROM users WHERE id = ?`)
+      .get(auth.userId) as Record<string, unknown>;
+
+    res.json({ user, organization: org, env: 'demo', sessionId: auth.demoSessionId });
   });
 
   // Protected Resource Catalog
-  router.get('/catalog', requireAuth, (_req: Request, res: Response) => {
+  router.get('/catalog', requireAuth, (req: Request, res: Response) => {
+    const { db } = req.envCtx!;
     const items = db.prepare(`SELECT * FROM resource_catalog ORDER BY is_blood_product DESC, name ASC`).all();
     res.json({ resources: items });
   });
 
   // Global Authorized Search
   router.get('/search', requireAuth, (req: Request, res: Response) => {
+    const { db } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const q = String(req.query.q || '').trim();
     if (!q) {
@@ -328,6 +855,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
       return;
     }
     const like = `%${q}%`;
+    const syntheticFilter = req.isDemo ? '' : 'AND o.is_synthetic = 0';
 
     const batches = db
       .prepare(`
@@ -356,6 +884,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
         JOIN resource_catalog r ON r.id = s.resource_id
         JOIN organizations o ON o.id = s.organization_id
         WHERE s.is_active = 1 AND s.organization_id != ? AND o.verification_status = 'verified'
+          ${syntheticFilter}
           AND o.sharing_level != 'private' AND o.share_surplus_publicly = 1
           AND (r.name LIKE ? OR o.name LIKE ?)
         LIMIT 8
@@ -367,6 +896,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
   // Hospital Dashboard (All stats derived from DB)
   router.get('/dashboard', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     evaluateInventoryAlerts(db, orgId);
 
@@ -507,6 +1037,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
   // Inventory CRUD
   router.get('/inventory', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const batches = db
       .prepare(`
@@ -526,6 +1057,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/inventory', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const orgId = req.auth!.orgId;
       const userId = req.auth!.userId;
@@ -623,6 +1155,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.put('/inventory/:id', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const orgId = req.auth!.orgId;
       const userId = req.auth!.userId;
@@ -706,6 +1239,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.delete('/inventory/:id', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const orgId = req.auth!.orgId;
       const batchId = Number(req.params.id);
@@ -738,6 +1272,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
   // Explicit Surplus Declaration (Never auto-declares all excess stock)
   router.post('/inventory/:id/surplus', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const orgId = req.auth!.orgId;
       const userId = req.auth!.userId;
@@ -825,6 +1360,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
   // Bulk Inventory Upload (CSV/Excel parsed rows)
   router.post('/inventory/bulk-upload', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const orgId = req.auth!.orgId;
       const userId = req.auth!.userId;
@@ -917,6 +1453,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.get('/inventory/:id/history', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const batchId = Number(req.params.id);
     const history = db
@@ -933,6 +1470,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
   // Resource Requests
   router.get('/requests', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const requests = db
       .prepare(`
@@ -947,6 +1485,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/requests', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const orgId = req.auth!.orgId;
       const userId = req.auth!.userId;
@@ -1024,6 +1563,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.put('/requests/:id', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const reqId = Number(req.params.id);
     const { requiredQuantity, urgency, requiredDeadline, minRemainingShelfLifeDays, additionalInstructions, expectedDailyConsumption, shareWithNetwork } =
@@ -1067,6 +1607,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/requests/:id/cancel', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const reqId = Number(req.params.id);
     const info = db
@@ -1094,6 +1635,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
   // Resource Exchange (Authorized surplus only — never exposes full inventory)
   router.get('/exchange/surplus', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const resourceId = req.query.resourceId ? Number(req.query.resourceId) : null;
 
@@ -1112,6 +1654,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
           AND s.declared_quantity > 0
           AND s.organization_id != ?
           AND o.verification_status = 'verified'
+          ${req.isDemo ? '' : 'AND o.is_synthetic = 0'}
           AND o.sharing_level != 'private'
           AND o.share_surplus_publicly = 1
           AND b.available_quantity >= b.safety_stock
@@ -1124,6 +1667,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/exchange/match', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const orgId = req.auth!.orgId;
       const { requestId, resourceId, neededQty, minShelfLifeDays, expectedDailyConsumption, hoursUntilDeadline, urgency } =
@@ -1157,6 +1701,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
   // Smart Procurement
   router.post('/procurement/compare', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const orgId = req.auth!.orgId;
       const {
@@ -1193,6 +1738,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.get('/procurement/history', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const rows = db
       .prepare(`
@@ -1209,6 +1755,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
   // Forecasting & Risk Monitoring
   router.get('/forecasting', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const consent = forecastingEngine.getConsentState(orgId);
     const forecastPayload = forecastingEngine.generateForecastsForOrganization(orgId);
@@ -1247,6 +1794,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/forecasting/consent', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const userId = req.auth!.userId;
     const { consented, notes } = req.body || {};
@@ -1264,6 +1812,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/forecasting/upload-history', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const orgId = req.auth!.orgId;
       const userId = req.auth!.userId;
@@ -1323,17 +1872,20 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
   // Digital Twin Network
   router.get('/digital-twin', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const snapshot = twinEngine.getNetworkSnapshot(req.auth!.orgId);
     res.json(snapshot);
   });
 
   // Transfers & Shipment Tracking
-  router.get('/vehicles', requireAuth, (_req: Request, res: Response) => {
+  router.get('/vehicles', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const vehicles = db.prepare(`SELECT * FROM vehicles ORDER BY vehicle_code ASC`).all();
     res.json({ vehicles });
   });
 
   router.get('/transfers', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const transfers = db
       .prepare(`
@@ -1400,6 +1952,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/transfers', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const orgId = req.auth!.orgId;
       const userId = req.auth!.userId;
@@ -1422,6 +1975,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/transfers/:id/approve', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
       const result = logisticsEngine.submitApproval({
@@ -1439,6 +1993,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/transfers/:id/reserve', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const result = logisticsEngine.reserveStock({
         transferId: Number(req.params.id),
@@ -1452,6 +2007,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/transfers/:id/dispatch', requireAuth, async (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const vehicleId = Number(req.body?.vehicleId);
       if (!vehicleId) {
@@ -1471,6 +2027,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/shipments/:id/simulate-step', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const result = logisticsEngine.advanceSimulatedShipment({
         shipmentId: Number(req.params.id),
@@ -1486,6 +2043,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/transfers/:id/accept', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const result = logisticsEngine.acceptDelivery({
         transferId: Number(req.params.id),
@@ -1500,6 +2058,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/transfers/:id/cancel', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     try {
       const result = logisticsEngine.cancelTransfer({
         transferId: Number(req.params.id),
@@ -1515,6 +2074,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
   // Notifications
   router.get('/notifications', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const notifications = db
       .prepare(`SELECT * FROM notifications WHERE organization_id = ? ORDER BY id DESC LIMIT 40`)
       .all(req.auth!.orgId);
@@ -1522,6 +2082,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/notifications/:id/read', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     db.prepare(`UPDATE notifications SET is_read = 1 WHERE id = ? AND organization_id = ?`).run(
       Number(req.params.id),
       req.auth!.orgId
@@ -1530,12 +2091,14 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/notifications/read-all', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     db.prepare(`UPDATE notifications SET is_read = 1 WHERE organization_id = ?`).run(req.auth!.orgId);
     res.json({ ok: true });
   });
 
   // Settings, Privacy & Immutable Audit Logs
   router.get('/settings', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const org = db
       .prepare(`
@@ -1554,6 +2117,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.put('/settings/profile', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const userId = req.auth!.userId;
     const { contactPerson, contactPhone, address, city, state } = req.body || {};
@@ -1571,6 +2135,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.put('/settings/privacy', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const userId = req.auth!.userId;
     const { sharingLevel, shareSurplusPublicly, shareRequestsPublicly, notificationPrefs } = req.body || {};
@@ -1612,6 +2177,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.post('/settings/password', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const userId = req.auth!.userId;
     const orgId = req.auth!.orgId;
     const { currentPassword, newPassword } = req.body || {};
@@ -1620,10 +2186,21 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
       return;
     }
 
-    const user = db.prepare(`SELECT password_hash FROM users WHERE id = ? AND organization_id = ?`).get(userId, orgId) as
-      | { password_hash: string }
-      | undefined;
-    if (!user || !verifyPassword(String(currentPassword), user.password_hash)) {
+    const user = db
+      .prepare(`SELECT password_hash FROM users WHERE id = ? AND organization_id = ?`)
+      .get(userId, orgId) as { password_hash: string } | undefined;
+
+    if (!user) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    if (!user.password_hash || user.password_hash.startsWith('!')) {
+      res.status(400).json({ error: 'Password management is not available for this account.' });
+      return;
+    }
+
+    if (!verifyPassword(String(currentPassword), user.password_hash)) {
       res.status(401).json({ error: 'Current password is incorrect.' });
       return;
     }
@@ -1634,6 +2211,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
   });
 
   router.delete('/settings/historical-data', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const orgId = req.auth!.orgId;
     const userId = req.auth!.userId;
     db.prepare(`DELETE FROM historical_consumption WHERE organization_id = ?`).run(orgId);
@@ -1644,6 +2222,7 @@ export function createApiRouter(db: DbInstance, twinEngine: DigitalTwinEngine) {
 
   // Read-only hospital audit logs (cannot be modified via API)
   router.get('/audit-logs', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
     const logs = db
       .prepare(`
         SELECT al.*, u.full_name as actor_name

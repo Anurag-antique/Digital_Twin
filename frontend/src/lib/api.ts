@@ -1,18 +1,42 @@
-let inMemoryToken: string | null = null;
+export type AppEnvironment = 'official' | 'demo';
+
+let officialToken: string | null = null;
+let demoToken: string | null = null;
+let activeEnvironment: AppEnvironment = 'official';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
-export function setAuthToken(token: string | null): void {
-  inMemoryToken = token;
+export function setActiveEnvironment(env: AppEnvironment): void {
+  activeEnvironment = env;
 }
 
-export function getAuthToken(): string | null {
-  return inMemoryToken;
+export function getActiveEnvironment(): AppEnvironment {
+  return activeEnvironment;
 }
 
-export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+export function setAuthToken(token: string | null, env: AppEnvironment = 'official'): void {
+  if (env === 'demo') {
+    demoToken = token;
+  } else {
+    officialToken = token;
+  }
+}
+
+export function getAuthToken(env: AppEnvironment = activeEnvironment): string | null {
+  return env === 'demo' ? demoToken : officialToken;
+}
+
+export interface ApiRequestOptions extends RequestInit {
+  env?: AppEnvironment;
+}
+
+export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const targetEnv = options.env || activeEnvironment;
+  const token = targetEnv === 'demo' ? demoToken : officialToken;
+
   const headers: Record<string, string> = {
     'X-Requested-With': 'HSC-DigitalTwin',
+    'X-HSC-Env': targetEnv,
     ...((options.headers as Record<string, string>) || {}),
   };
 
@@ -20,14 +44,15 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     headers['Content-Type'] = 'application/json';
   }
 
-  if (inMemoryToken) {
-    headers['Authorization'] = `Bearer ${inMemoryToken}`;
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
 
   const targetUrl = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
 
+  const { env: _ignoredEnv, ...fetchOptions } = options;
   const res = await fetch(targetUrl, {
-    ...options,
+    ...fetchOptions,
     headers,
     credentials: 'include',
   });

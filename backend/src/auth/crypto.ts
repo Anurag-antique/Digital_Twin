@@ -7,9 +7,13 @@ export interface AuthTokenPayload {
   userId: number;
   orgId: number;
   email: string;
+  env: 'official' | 'demo';
+  demoSessionId?: string;
   iat: number;
   exp: number;
 }
+
+export const GOOGLE_OAUTH_SENTINEL = '!GOOGLE_OAUTH_ONLY';
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -18,6 +22,9 @@ export function hashPassword(password: string): string {
 }
 
 export function verifyPassword(password: string, storedHash: string): boolean {
+  if (!storedHash || storedHash.startsWith('!') || storedHash === GOOGLE_OAUTH_SENTINEL) {
+    return false;
+  }
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, originalHex] = parts;
@@ -72,6 +79,12 @@ export function verifySessionToken(token: string): AuthTokenPayload | null {
     }
     const parsed = JSON.parse(base64UrlDecode(payloadB64)) as AuthTokenPayload;
     if (!parsed || typeof parsed.userId !== 'number' || typeof parsed.orgId !== 'number') {
+      return null;
+    }
+    if (parsed.env !== 'official' && parsed.env !== 'demo') {
+      return null;
+    }
+    if (parsed.env === 'demo' && (!parsed.demoSessionId || typeof parsed.demoSessionId !== 'string')) {
       return null;
     }
     if (parsed.exp < Math.floor(Date.now() / 1000)) {

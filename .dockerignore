@@ -1,0 +1,51 @@
+# Dependencies
+**/node_modules
+
+# Generated build outputs
+**/dist
+**/build
+**/coverage
+
+# Git metadata
+.git
+.gitignore
+
+# Sensitive environment files
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+
+# SQLite database files and backups
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.db-journal
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/*.sqlite-journal
+**/*.sqlite3
+**/*.sqlite3-wal
+**/*.sqlite3-shm
+**/*.sqlite3-journal
+backend/data/
+
+# Private keys and certificates
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+
+# Logs
+**/*.log
+**/logs
+
+# Python environments
+**/venv
+**/.venv
+**/__pycache__
+
+# Operating system files
+**/.DS_Store
+**/Thumbs.db

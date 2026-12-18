@@ -217,10 +217,26 @@ const isDirectRun =
 if (isDirectRun) {
   const port = Number(process.env.PORT || 3000);
   createAppServer()
-    .then(({ server }) => {
+    .then(({ server, close }) => {
       server.listen(port, '0.0.0.0', () => {
         console.log(`Healthcare Supply Chain Digital Twin Backend API running on http://0.0.0.0:${port}`);
       });
+
+      let shuttingDown = false;
+      const shutdown = (signal: string) => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        console.log(`Received ${signal}; closing HTTP/WebSocket server and SQLite database...`);
+        const forceTimer = setTimeout(() => process.exit(1), 10_000);
+        if (typeof forceTimer.unref === 'function') forceTimer.unref();
+        server.close(() => {
+          close();
+          process.exit(0);
+        });
+      };
+
+      process.on('SIGTERM', () => shutdown('SIGTERM'));
+      process.on('SIGINT', () => shutdown('SIGINT'));
     })
     .catch((err) => {
       console.error('Failed to start backend server:', err);

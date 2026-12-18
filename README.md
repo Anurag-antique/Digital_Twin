@@ -131,5 +131,60 @@ Accessible via one-click launch on `/demo` (no manual password entry required):
 | Harborview Oncology Institute | Hospital | Quincy |
 | Northside Children's Hospital | Hospital | Lowell *(8-day history)* |
 | New England Central Blood Depository | Blood Bank | Providence |
-| Northside Children's Hospital | Hospital | Lowell | `ops@northsidechildrens.org` *(Insufficient history demo)* |
-| New England Central Blood Depository | Blood Bank | Providence | `dispatch@redcrossdepot.org` |
+
+## Docker & AWS EC2 Deployment
+
+### Prerequisites
+- **Docker** `24+` and **Docker Compose** `v2+` (`docker compose version`)
+- On AWS EC2 (e.g., Ubuntu 24.04 LTS), ensure your Security Group allows inbound **TCP 80** (HTTP) and **TCP 443** (HTTPS, once TLS is configured) and **TCP 22** (SSH, restricted to your IP). Do **not** expose port `3000` publicly.
+
+### Environment Configuration
+Create `backend/.env` from the template before starting containers (never commit `backend/.env` to Git):
+```bash
+cp backend/.env.example backend/.env
+```
+Set strong production values in `backend/.env`:
+- `SESSION_SECRET`: 32+ byte random hex string (`openssl rand -hex 32`)
+- `MAINTENANCE_ACTIVATION_KEY`: strong secret key (required in `NODE_ENV=production` to enable registration and administrative activation; automatic dev verification is disabled in production)
+- `CORS_ORIGIN`: your public origin(s), e.g., `http://<EC2_PUBLIC_IP>` or `https://your-domain.com`
+
+### Local Docker Build & Startup
+```bash
+docker compose config --quiet
+docker compose up -d --build
+```
+Open **`http://localhost`** (port 80). Nginx serves the React SPA and proxies `/api/*` and `/ws/*` to the internal `backend:3000` service.
+
+### Status, Logs, Restart & Safe Shutdown
+```bash
+docker compose ps
+docker compose logs -f --tail=100
+docker compose restart
+docker compose down          # Preserves named volume hsc_sqlite_data (do NOT pass -v)
+```
+
+### SQLite Persistence, Backup & Transfer
+- The `hsc_sqlite_data` Docker named volume mounts `/app/backend/data` (containing `hsc_digital_twin.db`, `-wal`, `-shm`, and `backups/`), surviving container restarts, rebuilds, and EC2 reboots.
+- **WAL-Safe Backup**:
+  ```bash
+  docker compose exec backend node -e "const Database=require('better-sqlite3'); const db=new Database('/app/backend/data/hsc_digital_twin.db'); db.backup('/app/backend/data/backups/manual_backup.db').then(()=>{db.close(); console.log('Backup complete');});"
+  docker compose cp backend:/app/backend/data/backups/manual_backup.db ./manual_backup.db
+  ```
+- **Transferring an Existing SQLite Database into the Volume**:
+  Stop the backend (`docker compose stop backend`), copy a consistent `.db` backup into `/app/backend/data/hsc_digital_twin.db` (removing any stale `-wal`/`-shm` from a different snapshot), verify `chown 1000:1000`, and start (`docker compose up -d`).
+
+### AWS EC2 Deployment & Updates
+Initial deployment on EC2:
+```bash
+git clone <repository-url>
+cd <project-directory>
+cp backend/.env.example backend/.env
+# Edit backend/.env with production SESSION_SECRET, MAINTENANCE_ACTIVATION_KEY, and CORS_ORIGIN
+docker compose up -d --build
+```
+Future updates (always back up SQLite before updates involving schema changes):
+```bash
+git pull origin main
+docker compose up -d --build
+```
+For **HTTPS**, terminate TLS at Nginx using the commented `443 ssl` block in `frontend/nginx.conf` (e.g., Let's Encrypt / Certbot) or place an AWS Application Load Balancer with ACM in front of port 80.

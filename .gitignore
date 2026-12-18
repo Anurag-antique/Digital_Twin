@@ -1,10 +1,51 @@
+# Node.js dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+coverage/
+
+# Environment variables and secrets
 .env
 .env.*
 !.env.example
-node_modules/
-dist/
+!.env.*.example
+
+# SQLite databases and temporary database files
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
 *.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+
+# Private keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs
+*.log
+logs/
+
+# Python virtual environments and cache
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Local Docker overrides
+docker-compose.override.yml
+compose.override.yaml
+
+# Operating system files
+.DS_Store
+Thumbs.db

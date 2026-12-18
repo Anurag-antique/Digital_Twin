@@ -16,6 +16,7 @@
     "better-sqlite3": "^13.2.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "tsx": "^4.21.0",
     "ws": "^8.23.3"
   },
   "devDependencies": {
@@ -23,7 +24,6 @@
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/ws": "^8.18.2",
-    "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }

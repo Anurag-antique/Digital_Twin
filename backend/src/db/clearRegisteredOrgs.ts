@@ -51,12 +51,13 @@ function assertDevelopmentEnvironment(): void {
   }
 }
 
-export function inspectRegisteredOrgsCleanup(db: DbInstance): CleanupInspection {
+export function inspectRegisteredOrgsCleanup(db: DbInstance, options?: { pendingOnly?: boolean }): CleanupInspection {
+  const statusFilter = options?.pendingOnly ? `AND verification_status = 'unverified'` : '';
   const targets = db
     .prepare(
       `SELECT id, name, org_type, verification_status, contact_email, created_at
        FROM organizations
-       WHERE is_synthetic = 0
+       WHERE is_synthetic = 0 ${statusFilter}
        ORDER BY id ASC`
     )
     .all() as CleanupTargetOrg[];
@@ -148,11 +149,11 @@ export function inspectRegisteredOrgsCleanup(db: DbInstance): CleanupInspection 
 
 export async function executeRegisteredOrgsCleanup(
   db: DbInstance,
-  options?: { backupPath?: string; writeAuditSnapshot?: boolean }
+  options?: { backupPath?: string; writeAuditSnapshot?: boolean; pendingOnly?: boolean }
 ): Promise<CleanupResult> {
   assertDevelopmentEnvironment();
 
-  const inspection = inspectRegisteredOrgsCleanup(db);
+  const inspection = inspectRegisteredOrgsCleanup(db, { pendingOnly: options?.pendingOnly });
   if (inspection.targets.length === 0) {
     return {
       deletedOrgs: 0,
@@ -311,12 +312,17 @@ export async function executeRegisteredOrgsCleanup(
 
 async function runCli() {
   assertDevelopmentEnvironment();
+  const pendingOnly = process.argv.includes('--pending-only');
 
   const db = createDatabase();
   try {
-    const inspection = inspectRegisteredOrgsCleanup(db);
+    const inspection = inspectRegisteredOrgsCleanup(db, { pendingOnly });
     if (inspection.targets.length === 0) {
-      console.log('No manually registered (non-synthetic) organizations found. Nothing to delete.');
+      console.log(
+        pendingOnly
+          ? 'No pending (unverified) non-synthetic organizations found. Nothing to delete.'
+          : 'No manually registered (non-synthetic) organizations found. Nothing to delete.'
+      );
       return;
     }
 
@@ -357,7 +363,7 @@ async function runCli() {
       return;
     }
 
-    const result = await executeRegisteredOrgsCleanup(db);
+    const result = await executeRegisteredOrgsCleanup(db, { pendingOnly });
     console.log('\nCleanup completed successfully:');
     console.log(`  - Backup created:         ${result.backupPath}`);
     console.log(`  - Audit snapshot saved:   ${result.auditSnapshotPath}`);

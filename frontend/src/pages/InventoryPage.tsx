@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { Download, FileSpreadsheet, History, Plus, Search, Share2, Trash2, Edit3 } from 'lucide-react';
+import { Download, Eye, FileSpreadsheet, History, Plus, RefreshCw, Search, Share2, Trash2, Edit3 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
@@ -51,9 +51,45 @@ interface HistoryEntry {
   created_at: string;
 }
 
+interface SurplusListing {
+  id: number;
+  batch_id: number;
+  resource_id: number;
+  resource_name: string;
+  category: string;
+  unit: string;
+  batch_number: string;
+  total_quantity: number;
+  reserved_quantity: number;
+  available_quantity: number;
+  safety_stock: number;
+  declared_quantity: number;
+  min_remaining_shelf_life_days: number;
+  note: string;
+  is_active: number;
+  withdrawn_at: string | null;
+  expiry_date: string;
+  storage_requirement: string;
+  declared_at: string;
+  updated_at: string;
+  maxSafeQty: number;
+  statusLabel: 'Active' | 'Withdrawn' | 'Depleted';
+  canRelist: boolean;
+  pendingTransferCount: number;
+  pendingTransferQty: number;
+  approvedTransferCount: number;
+  approvedTransferQty: number;
+  reservedTransferCount: number;
+  reservedTransferQty: number;
+  dispatchedOrCompletedCount: number;
+  dispatchedOrCompletedQty: number;
+}
+
 export function InventoryPage() {
   const { lastTwinEvent } = useAuth();
+  const [activeTab, setActiveTab] = useState<'inventory' | 'surplus'>('inventory');
   const [batches, setBatches] = useState<InventoryBatch[]>([]);
+  const [surplusListings, setSurplusListings] = useState<SurplusListing[]>([]);
   const [catalog, setCatalog] = useState<CatalogResource[]>([]);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -72,6 +108,24 @@ export function InventoryPage() {
   const [historyBatch, setHistoryBatch] = useState<InventoryBatch | null>(null);
   const [historyLogs, setHistoryLogs] = useState<HistoryEntry[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<InventoryBatch | null>(null);
+
+  // Surplus Listings management modals
+  const [editingListing, setEditingListing] = useState<SurplusListing | null>(null);
+  const [listingModalMode, setListingModalMode] = useState<'edit' | 'relist'>('edit');
+  const [listingForm, setListingForm] = useState({
+    declaredQuantity: '0',
+    minRemainingShelfLifeDays: '5',
+    note: '',
+  });
+  const [listingPendingConfirm, setListingPendingConfirm] = useState<{
+    affectedPendingCount: number;
+    affectedPendingQty: number;
+    message: string;
+  } | null>(null);
+  const [listingBusy, setListingBusy] = useState(false);
+  const [withdrawTarget, setWithdrawTarget] = useState<SurplusListing | null>(null);
+  const [withdrawBusy, setWithdrawBusy] = useState(false);
+  const [detailsListing, setDetailsListing] = useState<SurplusListing | null>(null);
 
   // Bulk Upload state
   const [showBulkModal, setShowBulkModal] = useState(false);
@@ -98,12 +152,14 @@ export function InventoryPage() {
 
   const loadData = async () => {
     try {
-      const [invRes, catRes] = await Promise.all([
+      const [invRes, catRes, surplusRes] = await Promise.all([
         apiRequest<{ batches: InventoryBatch[] }>('/api/inventory'),
         apiRequest<{ resources: CatalogResource[] }>('/api/catalog'),
+        apiRequest<{ listings: SurplusListing[] }>('/api/inventory/surplus-listings'),
       ]);
       setBatches(invRes.batches);
       setCatalog(catRes.resources);
+      setSurplusListings(surplusRes.listings);
       if (!form.resourceId && catRes.resources.length > 0) {
         setForm((prev) => ({ ...prev, resourceId: String(catRes.resources[0].id) }));
       }
@@ -200,6 +256,88 @@ export function InventoryPage() {
       await loadData();
     } catch (err) {
       setFeedback({ type: 'error', text: (err as Error).message });
+    }
+  };
+
+  const openListingModal = (listing: SurplusListing, mode: 'edit' | 'relist') => {
+    setListingModalMode(mode);
+    setEditingListing(listing);
+    setListingPendingConfirm(null);
+    setListingForm({
+      declaredQuantity:
+        mode === 'relist'
+          ? String(Math.max(1, Math.min(listing.maxSafeQty, listing.declared_quantity || listing.maxSafeQty)))
+          : String(listing.declared_quantity),
+      minRemainingShelfLifeDays: String(listing.min_remaining_shelf_life_days || 5),
+      note: listing.note || '',
+    });
+  };
+
+  const handleSaveListing = async (e: React.FormEvent, confirmPending = false) => {
+    e.preventDefault();
+    if (!editingListing || listingBusy) return;
+    setFeedback(null);
+    setListingBusy(true);
+    try {
+      const endpoint =
+        listingModalMode === 'relist'
+          ? `/api/inventory/surplus-listings/${editingListing.id}/relist`
+          : `/api/inventory/surplus-listings/${editingListing.id}`;
+      await apiRequest(endpoint, {
+        method: listingModalMode === 'relist' ? 'POST' : 'PUT',
+        body: JSON.stringify({
+          declaredQuantity: Number(listingForm.declaredQuantity),
+          minRemainingShelfLifeDays: Number(listingForm.minRemainingShelfLifeDays),
+          note: listingForm.note,
+          confirmAffectingPending: confirmPending,
+        }),
+      });
+      setEditingListing(null);
+      setListingPendingConfirm(null);
+      setFeedback({
+        type: 'success',
+        text:
+          listingModalMode === 'relist'
+            ? `Surplus listing for ${editingListing.batch_number} re-listed.`
+            : `Surplus listing for ${editingListing.batch_number} updated.`,
+      });
+      await loadData();
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (msg.includes('pending transfer request')) {
+        setListingPendingConfirm({
+          affectedPendingCount: editingListing.pendingTransferCount,
+          affectedPendingQty: editingListing.pendingTransferQty,
+          message: msg,
+        });
+      } else {
+        setFeedback({ type: 'error', text: msg });
+      }
+    } finally {
+      setListingBusy(false);
+    }
+  };
+
+  const handleConfirmWithdraw = async () => {
+    if (!withdrawTarget || withdrawBusy) return;
+    setFeedback(null);
+    setWithdrawBusy(true);
+    try {
+      await apiRequest(`/api/inventory/surplus-listings/${withdrawTarget.id}/withdraw`, {
+        method: 'POST',
+        body: JSON.stringify({ confirmAffectingPending: true }),
+      });
+      setFeedback({
+        type: 'success',
+        text: `Surplus listing for ${withdrawTarget.batch_number} withdrawn. Inventory batch and history were preserved.`,
+      });
+      setWithdrawTarget(null);
+      await loadData();
+    } catch (err) {
+      setFeedback({ type: 'error', text: (err as Error).message });
+      setWithdrawTarget(null);
+    } finally {
+      setWithdrawBusy(false);
     }
   };
 
@@ -326,7 +464,40 @@ export function InventoryPage() {
         </div>
       )}
 
-      {/* Search & Filter Toolbar */}
+      {/* Simple Two-Tab Switcher */}
+      <div className="flex items-center gap-1 border-b border-slate-200">
+        <button
+          type="button"
+          onClick={() => setActiveTab('inventory')}
+          className={`border-b-2 px-4 py-2 text-sm font-medium transition-colors ${
+            activeTab === 'inventory'
+              ? 'border-teal-700 text-teal-800'
+              : 'border-transparent text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          All Inventory
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('surplus')}
+          className={`inline-flex items-center gap-2 border-b-2 px-4 py-2 text-sm font-medium transition-colors ${
+            activeTab === 'surplus'
+              ? 'border-teal-700 text-teal-800'
+              : 'border-transparent text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <span>My Surplus Listings</span>
+          {surplusListings.length > 0 && (
+            <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-700">
+              {surplusListings.length}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {activeTab === 'inventory' ? (
+        <>
+          {/* Search & Filter Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
         <div className="relative min-w-[220px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -540,6 +711,107 @@ export function InventoryPage() {
           </div>
         </div>
       </div>
+        </>
+      ) : (
+        <div className="rounded-lg border border-slate-200 bg-white">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Resource</th>
+                  <th className="px-4 py-3">Batch ID</th>
+                  <th className="px-4 py-3 text-right">Declared Qty</th>
+                  <th className="px-4 py-3 text-right">Available Qty</th>
+                  <th className="px-4 py-3">Expiry Date</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {surplusListings.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">
+                      No surplus listings declared yet. Use the Share icon on any batch under All Inventory to declare transferable surplus.
+                    </td>
+                  </tr>
+                ) : (
+                  surplusListings.map((item) => (
+                    <tr key={item.id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-medium text-slate-900">{item.resource_name}</td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-600">{item.batch_number}</td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900">
+                        {item.declared_quantity} {item.unit}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600">
+                        {item.available_quantity} {item.unit}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-600">{item.expiry_date}</td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-block rounded px-2 py-0.5 text-xs font-medium ${
+                            item.statusLabel === 'Active'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : item.statusLabel === 'Withdrawn'
+                              ? 'bg-slate-100 text-slate-600'
+                              : 'bg-amber-50 text-amber-700'
+                          }`}
+                        >
+                          {item.statusLabel}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setDetailsListing(item)}
+                            title="View Details"
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>View</span>
+                          </button>
+                          {item.is_active === 1 && (
+                            <button
+                              type="button"
+                              onClick={() => openListingModal(item, 'edit')}
+                              title="Edit Surplus"
+                              className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                              <span>Edit</span>
+                            </button>
+                          )}
+                          {item.is_active === 1 && item.declared_quantity > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setWithdrawTarget(item)}
+                              title="Withdraw Surplus"
+                              className="rounded border border-red-200 bg-red-50 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+                            >
+                              Withdraw
+                            </button>
+                          )}
+                          {item.canRelist && (
+                            <button
+                              type="button"
+                              onClick={() => openListingModal(item, 'relist')}
+                              title="Re-list Surplus"
+                              className="inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50 px-2 py-1 text-xs font-medium text-teal-800 hover:bg-teal-100"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>Re-list</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Add / Edit Batch Modal */}
       {(showAddModal || editingBatch) && (
@@ -844,6 +1116,198 @@ export function InventoryPage() {
         variant="danger"
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      {/* Edit / Re-list Surplus Modal */}
+      {editingListing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              {listingModalMode === 'relist' ? 'Re-list Surplus' : 'Edit Surplus Listing'}
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              {editingListing.resource_name} · Batch <span className="font-mono">{editingListing.batch_number}</span> · Expires{' '}
+              <span className="font-mono">{editingListing.expiry_date}</span>
+            </p>
+
+            <form onSubmit={(e) => handleSaveListing(e, false)} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Offered Surplus Quantity (max {editingListing.maxSafeQty} {editingListing.unit})
+                </label>
+                <input
+                  type="number"
+                  min={listingModalMode === 'relist' ? 1 : editingListing.approvedTransferQty}
+                  max={editingListing.maxSafeQty}
+                  required
+                  value={listingForm.declaredQuantity}
+                  onChange={(e) => {
+                    setListingForm({ ...listingForm, declaredQuantity: e.target.value });
+                    setListingPendingConfirm(null);
+                  }}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm"
+                />
+                {editingListing.approvedTransferQty > 0 && (
+                  <p className="mt-1 text-[11px] text-amber-700">
+                    Minimum {editingListing.approvedTransferQty} {editingListing.unit} protected for approved transfer(s).
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Minimum Remaining Shelf Life (Days)</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={listingForm.minRemainingShelfLifeDays}
+                  onChange={(e) => setListingForm({ ...listingForm, minRemainingShelfLifeDays: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Sharing Note</label>
+                <input
+                  type="text"
+                  value={listingForm.note}
+                  onChange={(e) => setListingForm({ ...listingForm, note: e.target.value })}
+                  placeholder="Optional logistics or clinical note"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              {listingPendingConfirm && (
+                <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  <p className="font-semibold">Pending Transfer Requests Affected</p>
+                  <p className="mt-1">{listingPendingConfirm.message}</p>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingListing(null);
+                    setListingPendingConfirm(null);
+                  }}
+                  className="rounded-md border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+                >
+                  Cancel
+                </button>
+                {listingPendingConfirm ? (
+                  <button
+                    type="button"
+                    disabled={listingBusy}
+                    onClick={(e) => handleSaveListing(e, true)}
+                    className="rounded-md bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    {listingBusy ? 'Updating...' : 'Confirm & Update'}
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={listingBusy}
+                    className="rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    {listingBusy ? 'Saving...' : listingModalMode === 'relist' ? 'Re-list Surplus' : 'Save Changes'}
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* View Surplus Details Modal */}
+      {detailsListing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6">
+            <h2 className="font-display text-lg font-bold text-slate-900">Surplus Listing Details</h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              {detailsListing.resource_name} · Batch <span className="font-mono">{detailsListing.batch_number}</span>
+            </p>
+
+            <dl className="mt-4 space-y-2 text-xs">
+              <div className="flex justify-between border-b border-slate-100 pb-1.5">
+                <dt className="text-slate-500">Status</dt>
+                <dd className="font-semibold text-slate-900">{detailsListing.statusLabel}</dd>
+              </div>
+              <div className="flex justify-between border-b border-slate-100 pb-1.5">
+                <dt className="text-slate-500">Declared Surplus</dt>
+                <dd className="font-mono text-slate-900">
+                  {detailsListing.declared_quantity} {detailsListing.unit}
+                </dd>
+              </div>
+              <div className="flex justify-between border-b border-slate-100 pb-1.5">
+                <dt className="text-slate-500">Available / Safety Stock</dt>
+                <dd className="font-mono text-slate-900">
+                  {detailsListing.available_quantity} / {detailsListing.safety_stock} {detailsListing.unit}
+                </dd>
+              </div>
+              <div className="flex justify-between border-b border-slate-100 pb-1.5">
+                <dt className="text-slate-500">Expiry Date</dt>
+                <dd className="font-mono text-slate-900">{detailsListing.expiry_date}</dd>
+              </div>
+              <div className="flex justify-between border-b border-slate-100 pb-1.5">
+                <dt className="text-slate-500">Min Remaining Shelf Life</dt>
+                <dd className="font-mono text-slate-900">{detailsListing.min_remaining_shelf_life_days} days</dd>
+              </div>
+              <div className="flex justify-between border-b border-slate-100 pb-1.5">
+                <dt className="text-slate-500">Pending Transfers</dt>
+                <dd className="font-mono text-slate-900">
+                  {detailsListing.pendingTransferCount} ({detailsListing.pendingTransferQty} {detailsListing.unit})
+                </dd>
+              </div>
+              <div className="flex justify-between border-b border-slate-100 pb-1.5">
+                <dt className="text-slate-500">Approved (Unreserved)</dt>
+                <dd className="font-mono text-slate-900">
+                  {detailsListing.approvedTransferCount} ({detailsListing.approvedTransferQty} {detailsListing.unit})
+                </dd>
+              </div>
+              <div className="flex justify-between border-b border-slate-100 pb-1.5">
+                <dt className="text-slate-500">Reserved / Dispatched</dt>
+                <dd className="font-mono text-slate-900">
+                  {detailsListing.reservedTransferQty + detailsListing.dispatchedOrCompletedQty} {detailsListing.unit}
+                </dd>
+              </div>
+              {detailsListing.note && (
+                <div className="pt-1">
+                  <dt className="text-slate-500">Note</dt>
+                  <dd className="mt-0.5 text-slate-800">{detailsListing.note}</dd>
+                </div>
+              )}
+            </dl>
+
+            <div className="mt-5 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setDetailsListing(null)}
+                className="rounded-md border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Withdraw Surplus Confirmation */}
+      <ConfirmDialog
+        open={Boolean(withdrawTarget)}
+        title="Withdraw Surplus Listing"
+        description={
+          withdrawTarget
+            ? withdrawTarget.pendingTransferCount > 0
+              ? `Withdrawing ${withdrawTarget.batch_number} (${withdrawTarget.resource_name}) will remove it from Resource Exchange and cancel ${withdrawTarget.pendingTransferCount} pending transfer request(s) (${withdrawTarget.pendingTransferQty} ${withdrawTarget.unit}), notifying affected recipients. Your inventory batch and audit history are preserved.`
+              : `Withdrawing ${withdrawTarget.batch_number} (${withdrawTarget.resource_name}) will remove it from Resource Exchange. Your actual inventory batch and audit history remain preserved.`
+            : ''
+        }
+        confirmLabel="Withdraw Surplus"
+        variant="warning"
+        busy={withdrawBusy}
+        onConfirm={handleConfirmWithdraw}
+        onCancel={() => setWithdrawTarget(null)}
       />
     </div>
   );

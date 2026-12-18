@@ -16,6 +16,12 @@ import {
 } from '../auth/middleware.ts';
 import { getConfiguredMaintenanceKey, getVerificationMode } from '../auth/verification.ts';
 import { evaluateInventoryAlerts, recordAuditLog } from '../engines/notificationEngine.ts';
+import {
+  getOrganizationSurplusListings,
+  PendingConfirmationError,
+  upsertOrUpdateSurplusListing,
+  withdrawSurplusListing,
+} from '../engines/surplusService.ts';
 import { DEMO_HOSPITAL_ACCOUNTS } from '../db/seed.ts';
 import { GeocodingRateLimitError, GeocodingService } from '../services/geocoding.ts';
 import { validateIndiaCoordinates } from '../services/indiaBoundary.ts';
@@ -1272,89 +1278,115 @@ export function createApiRouter(
 
   // Explicit Surplus Declaration (Never auto-declares all excess stock)
   router.post('/inventory/:id/surplus', requireAuth, (req: Request, res: Response) => {
-    const { db, twinEngine, forecastingEngine, matchingEngine, procurementEngine, logisticsEngine } = req.envCtx!;
+    const { db, twinEngine } = req.envCtx!;
     try {
-      const orgId = req.auth!.orgId;
-      const userId = req.auth!.userId;
-      const batchId = Number(req.params.id);
-      const { declaredQuantity, minRemainingShelfLifeDays, note } = req.body || {};
-      const qty = Number(declaredQuantity);
-
-      const tx = db.transaction(() => {
-        const batch = db
-          .prepare(`SELECT * FROM inventory_batches WHERE id = ? AND organization_id = ?`)
-          .get(batchId, orgId) as
-          | {
-              id: number;
-              resource_id: number;
-              available_quantity: number;
-              safety_stock: number;
-              transferable_quantity: number;
-            }
-          | undefined;
-
-        if (!batch) throw new Error('Batch not found or unauthorized.');
-        if (!Number.isInteger(qty) || qty < 0) {
-          throw new Error('Declared surplus quantity must be a non-negative integer.');
-        }
-
-        const maxSafe = Math.max(0, batch.available_quantity - batch.safety_stock);
-        if (qty > maxSafe) {
-          throw new Error(`Declared surplus (${qty}) exceeds safe transferable limit (${maxSafe} units above safety stock ${batch.safety_stock}).`);
-        }
-
-        db.prepare(`
-          UPDATE inventory_batches
-          SET transferable_quantity = ?, last_updated_at = datetime('now'), is_outdated = 0
-          WHERE id = ? AND organization_id = ?
-        `).run(qty, batchId, orgId);
-
-        db.prepare(`
-          INSERT INTO surplus_declarations (organization_id, batch_id, resource_id, declared_quantity, min_remaining_shelf_life_days, note, is_active, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
-          ON CONFLICT(batch_id) DO UPDATE SET
-            declared_quantity = excluded.declared_quantity,
-            min_remaining_shelf_life_days = excluded.min_remaining_shelf_life_days,
-            note = excluded.note,
-            is_active = excluded.is_active,
-            updated_at = datetime('now')
-        `).run(
-          orgId,
-          batchId,
-          batch.resource_id,
-          qty,
-          Math.max(1, Number(minRemainingShelfLifeDays || 5)),
-          String(note || ''),
-          qty > 0 ? 1 : 0
-        );
-
-        db.prepare(`
-          INSERT INTO inventory_history (batch_id, organization_id, action_type, delta_total, delta_reserved, delta_transferable, note, actor_user_id)
-          VALUES (?, ?, 'surplus_declared', 0, 0, ?, ?, ?)
-        `).run(
-          batchId,
-          orgId,
-          qty - batch.transferable_quantity,
-          `Explicitly declared ${qty} transferable surplus units`,
-          userId
-        );
-
-        recordAuditLog(db, orgId, userId, 'surplus_declared', 'inventory_batch', batchId, { declaredQuantity: qty });
+      const { declaredQuantity, minRemainingShelfLifeDays, note, confirmAffectingPending } = req.body || {};
+      const result = upsertOrUpdateSurplusListing(db, twinEngine, {
+        orgId: req.auth!.orgId,
+        userId: req.auth!.userId,
+        batchId: Number(req.params.id),
+        declaredQuantity: Number(declaredQuantity),
+        minRemainingShelfLifeDays: minRemainingShelfLifeDays ? Number(minRemainingShelfLifeDays) : undefined,
+        note,
+        confirmAffectingPending: Boolean(confirmAffectingPending),
+        actionMode: 'declare',
       });
-
-      tx();
-      twinEngine.emitEvent({
-        eventKey: `surplus:${batchId}:${Date.now()}`,
-        eventType: 'surplus:declared',
-        sourceEngine: 'inventory_service',
-        entityType: 'inventory_batch',
-        entityId: batchId,
-        payload: { organizationId: orgId, batchId, declaredQuantity: qty },
-        dataSource: 'reported',
-      });
-      res.json({ ok: true, declaredQuantity: qty });
+      res.json({ ok: true, ...result });
     } catch (err) {
+      if (err instanceof PendingConfirmationError) {
+        res.status(409).json({
+          error: err.message,
+          requiresConfirmation: true,
+          affectedPendingCount: err.affectedPendingCount,
+          affectedPendingQty: err.affectedPendingQty,
+        });
+        return;
+      }
       res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // Organization's Own Surplus Listings Management
+  router.get('/inventory/surplus-listings', requireAuth, (req: Request, res: Response) => {
+    const { db } = req.envCtx!;
+    const listings = getOrganizationSurplusListings(db, req.auth!.orgId);
+    res.json({ listings });
+  });
+
+  router.put('/inventory/surplus-listings/:id', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine } = req.envCtx!;
+    try {
+      const { declaredQuantity, minRemainingShelfLifeDays, note, confirmAffectingPending } = req.body || {};
+      const result = upsertOrUpdateSurplusListing(db, twinEngine, {
+        orgId: req.auth!.orgId,
+        userId: req.auth!.userId,
+        listingId: Number(req.params.id),
+        declaredQuantity: Number(declaredQuantity),
+        minRemainingShelfLifeDays: minRemainingShelfLifeDays ? Number(minRemainingShelfLifeDays) : undefined,
+        note,
+        confirmAffectingPending: Boolean(confirmAffectingPending),
+        actionMode: 'edit',
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      if (err instanceof PendingConfirmationError) {
+        res.status(409).json({
+          error: err.message,
+          requiresConfirmation: true,
+          affectedPendingCount: err.affectedPendingCount,
+          affectedPendingQty: err.affectedPendingQty,
+        });
+        return;
+      }
+      const msg = (err as Error).message;
+      res.status(msg.includes('not found') ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  router.post('/inventory/surplus-listings/:id/withdraw', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine } = req.envCtx!;
+    try {
+      const { confirmAffectingPending } = req.body || {};
+      const result = withdrawSurplusListing(db, twinEngine, {
+        orgId: req.auth!.orgId,
+        userId: req.auth!.userId,
+        listingId: Number(req.params.id),
+        confirmAffectingPending: Boolean(confirmAffectingPending),
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      if (err instanceof PendingConfirmationError) {
+        res.status(409).json({
+          error: err.message,
+          requiresConfirmation: true,
+          affectedPendingCount: err.affectedPendingCount,
+          affectedPendingQty: err.affectedPendingQty,
+        });
+        return;
+      }
+      const msg = (err as Error).message;
+      res.status(msg.includes('not found') ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  router.post('/inventory/surplus-listings/:id/relist', requireAuth, (req: Request, res: Response) => {
+    const { db, twinEngine } = req.envCtx!;
+    try {
+      const { declaredQuantity, minRemainingShelfLifeDays, note } = req.body || {};
+      const result = upsertOrUpdateSurplusListing(db, twinEngine, {
+        orgId: req.auth!.orgId,
+        userId: req.auth!.userId,
+        listingId: Number(req.params.id),
+        declaredQuantity: Number(declaredQuantity),
+        minRemainingShelfLifeDays: minRemainingShelfLifeDays ? Number(minRemainingShelfLifeDays) : undefined,
+        note,
+        confirmAffectingPending: false,
+        actionMode: 'relist',
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      const msg = (err as Error).message;
+      res.status(msg.includes('not found') ? 404 : 400).json({ error: msg });
     }
   });
 

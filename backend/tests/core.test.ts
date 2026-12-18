@@ -1054,4 +1054,148 @@ describe('Healthcare Supply Chain Digital Twin — Security, Isolation, Demo Lif
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('supports surplus listing management (view, edit, withdraw, relist) with transfer lifecycle protections and cross-org isolation', async () => {
+    const { token: harborToken } = await startDemoAs('pharmacy@harborview.org');
+    const metroToken = await switchDemoTo(harborToken, 'ops@metrogeneral.org');
+    const stJudeToken = await switchDemoTo(harborToken, 'blood@stjudeblood.org');
+
+    // 1. Harborview creates a fresh batch and declares 60 units surplus
+    const catalogRes = await api('/api/catalog', { token: harborToken });
+    const resourceId = catalogRes.body.resources[0].id;
+    const createBatch = await api('/api/inventory', {
+      method: 'POST',
+      token: harborToken,
+      body: JSON.stringify({
+        resourceId,
+        batchNumber: 'SURP-MGMT-100',
+        totalQuantity: 100,
+        safetyStock: 20,
+        manufacturingDate: '2026-01-01',
+        expiryDate: '2027-06-01',
+        unitCost: 30,
+      }),
+    });
+    expect(createBatch.status).toBe(201);
+    const batchId = createBatch.body.batchId;
+
+    const declareRes = await api(`/api/inventory/${batchId}/surplus`, {
+      method: 'POST',
+      token: harborToken,
+      body: JSON.stringify({ declaredQuantity: 60, minRemainingShelfLifeDays: 10, note: 'Initial surplus' }),
+    });
+    expect(declareRes.status).toBe(200);
+
+    // 2. View under My Surplus Listings
+    const listingsRes = await api('/api/inventory/surplus-listings', { token: harborToken });
+    expect(listingsRes.status).toBe(200);
+    const listing = listingsRes.body.listings.find((l: { batch_id: number }) => l.batch_id === batchId);
+    expect(listing).toBeDefined();
+    expect(listing.declared_quantity).toBe(60);
+    expect(listing.statusLabel).toBe('Active');
+
+    // Unauthorized org cannot edit or withdraw Harborview's listing
+    const unauthEdit = await api(`/api/inventory/surplus-listings/${listing.id}`, {
+      method: 'PUT',
+      token: stJudeToken,
+      body: JSON.stringify({ declaredQuantity: 10 }),
+    });
+    expect(unauthEdit.status).toBe(404);
+
+    // 3. Edit listing to 50 units -> reflected in Resource Exchange
+    const editRes = await api(`/api/inventory/surplus-listings/${listing.id}`, {
+      method: 'PUT',
+      token: harborToken,
+      body: JSON.stringify({ declaredQuantity: 50, minRemainingShelfLifeDays: 14, note: 'Updated note' }),
+    });
+    expect(editRes.status).toBe(200);
+
+    const exchRes = await api('/api/exchange/surplus', { token: metroToken });
+    const exchItem = exchRes.body.surplus.find((s: { batch_id: number }) => s.batch_id === batchId);
+    expect(exchItem.declared_quantity).toBe(50);
+
+    // 4. Metro General & St. Jude create pending transfer requests (20 + 25 = 45)
+    const tr1 = await api('/api/transfers', {
+      method: 'POST',
+      token: metroToken,
+      body: JSON.stringify({ supplyingOrgId: exchItem.supplying_org_id, batchId, quantity: 20 }),
+    });
+    expect(tr1.status).toBe(201);
+
+    const tr2 = await api('/api/transfers', {
+      method: 'POST',
+      token: stJudeToken,
+      body: JSON.stringify({ supplyingOrgId: exchItem.supplying_org_id, batchId, quantity: 25 }),
+    });
+    expect(tr2.status).toBe(201);
+
+    // Harborview approves tr1 (20 units) -> tr1 is now Approved; tr2 (25 units) remains Awaiting Approvals
+    const app1 = await api(`/api/transfers/${tr1.body.transferId}/approve`, {
+      method: 'POST',
+      token: harborToken,
+      body: JSON.stringify({ decision: 'approved' }),
+    });
+    expect(app1.status).toBe(200);
+    expect(app1.body.status).toBe('Approved');
+
+    // Cannot reduce below approved quantity (20)
+    const belowApproved = await api(`/api/inventory/surplus-listings/${listing.id}`, {
+      method: 'PUT',
+      token: harborToken,
+      body: JSON.stringify({ declaredQuantity: 15, confirmAffectingPending: true }),
+    });
+    expect(belowApproved.status).toBe(400);
+
+    // Reducing to 25 affects pending tr2 (25 > 5 remaining) -> requires confirmation (409)
+    const needsConfirm = await api(`/api/inventory/surplus-listings/${listing.id}`, {
+      method: 'PUT',
+      token: harborToken,
+      body: JSON.stringify({ declaredQuantity: 25 }),
+    });
+    expect(needsConfirm.status).toBe(409);
+    expect(needsConfirm.body.requiresConfirmation).toBe(true);
+
+    // Confirming cancels tr2 and notifies St. Jude, while preserving Approved tr1
+    const confirmedEdit = await api(`/api/inventory/surplus-listings/${listing.id}`, {
+      method: 'PUT',
+      token: harborToken,
+      body: JSON.stringify({ declaredQuantity: 25, confirmAffectingPending: true }),
+    });
+    expect(confirmedEdit.status).toBe(200);
+
+    const stJudeNotifs = await api('/api/notifications', { token: stJudeToken });
+    expect(
+      stJudeNotifs.body.notifications.some((n: { title: string }) => n.title.includes(`#${tr2.body.transferId}`))
+    ).toBe(true);
+
+    // Reserve tr1 (20 units) -> 5 unreserved surplus remains
+    const res1 = await api(`/api/transfers/${tr1.body.transferId}/reserve`, {
+      method: 'POST',
+      token: harborToken,
+    });
+    expect(res1.status).toBe(200);
+
+    // Withdraw remaining 5 units -> inventory batch preserved (available=80, reserved=20), removed from exchange
+    const withdrawRes = await api(`/api/inventory/surplus-listings/${listing.id}/withdraw`, {
+      method: 'POST',
+      token: harborToken,
+      body: JSON.stringify({ confirmAffectingPending: true }),
+    });
+    expect(withdrawRes.status).toBe(200);
+
+    const exchAfterWithdraw = await api('/api/exchange/surplus', { token: metroToken });
+    expect(exchAfterWithdraw.body.surplus.some((s: { batch_id: number }) => s.batch_id === batchId)).toBe(false);
+
+    // Re-list 15 units from withdrawn listing
+    const relistRes = await api(`/api/inventory/surplus-listings/${listing.id}/relist`, {
+      method: 'POST',
+      token: harborToken,
+      body: JSON.stringify({ declaredQuantity: 15, minRemainingShelfLifeDays: 10, note: 'Re-listed' }),
+    });
+    expect(relistRes.status).toBe(200);
+
+    const exchAfterRelist = await api('/api/exchange/surplus', { token: metroToken });
+    const relistedItem = exchAfterRelist.body.surplus.find((s: { batch_id: number }) => s.batch_id === batchId);
+    expect(relistedItem.declared_quantity).toBe(15);
+  });
 });

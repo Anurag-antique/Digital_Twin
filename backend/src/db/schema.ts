@@ -192,6 +192,7 @@ export function initializeSchema(db: DbInstance): void {
       min_remaining_shelf_life_days INTEGER NOT NULL DEFAULT 5,
       note TEXT NOT NULL DEFAULT '',
       is_active INTEGER NOT NULL DEFAULT 1,
+      withdrawn_at TEXT,
       declared_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
@@ -419,4 +420,9 @@ export function initializeSchema(db: DbInstance): void {
   addOrgCol('location_accuracy_m', 'location_accuracy_m REAL');
   addOrgCol('location_review_flag', 'location_review_flag INTEGER NOT NULL DEFAULT 0');
   addOrgCol('location_review_note', 'location_review_note TEXT');
+
+  const surplusCols = db.prepare(`PRAGMA table_info(surplus_declarations)`).all() as Array<{ name: string }>;
+  if (!surplusCols.some((c) => c.name === 'withdrawn_at')) {
+    db.exec(`ALTER TABLE surplus_declarations ADD COLUMN withdrawn_at TEXT`);
+  }
 }

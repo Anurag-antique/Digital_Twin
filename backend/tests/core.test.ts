@@ -10,7 +10,7 @@ import { createDatabase, initializeSchema, type DbInstance } from '../src/db/sch
 import { seedDemoDatabase } from '../src/db/seed.ts';
 import { executeRegisteredOrgsCleanup, inspectRegisteredOrgsCleanup } from '../src/db/clearRegisteredOrgs.ts';
 import type { DemoSessionManager } from '../src/db/demoSessionManager.ts';
-import { GOOGLE_OAUTH_SENTINEL, verifyPassword } from '../src/auth/crypto.ts';
+import { GOOGLE_OAUTH_SENTINEL, hashPassword, verifyPassword } from '../src/auth/crypto.ts';
 import { activatePendingOrganizationsForDev } from '../src/auth/verification.ts';
 import { validateIndiaCoordinates } from '../src/services/indiaBoundary.ts';
 import { GeocodingService } from '../src/services/geocoding.ts';
@@ -197,25 +197,42 @@ describe('Healthcare Supply Chain Digital Twin — Security, Isolation, Demo Lif
       }),
     });
     expect(reg.status).toBe(201);
-    expect(reg.body.verificationStatus).toBe('unverified');
+    expect(reg.body.verificationStatus).toBe('verified');
     expect(reg.body.locationVerificationStatus).toBe('unverified');
 
-    const blockedLogin = await api('/api/auth/login', {
+    // Immediate official login succeeds without waiting for admin approval
+    const okLogin = await api('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email: 'unverified@testclinic.org', password: 'StrongPassword#2026' }),
     });
-    expect(blockedLogin.status).toBe(403);
+    expect(okLogin.status).toBe(200);
+    expect(okLogin.body.env).toBe('official');
 
-    // Activate via restricted maintenance endpoint (disabled when MAINTENANCE_ACTIVATION_KEY is blank)
+    // Restricted maintenance endpoint remains disabled when MAINTENANCE_ACTIVATION_KEY is blank
     process.env.MAINTENANCE_ACTIVATION_KEY = '   ';
     const disabledActivate = await api('/api/maintenance/activate-organization', {
       method: 'POST',
       headers: { 'x-maintenance-key': '   ' },
-      body: JSON.stringify({ organizationId: reg.body.organizationId, status: 'verified' }),
+      body: JSON.stringify({ organizationId: reg.body.organizationId, status: 'suspended' }),
     });
     expect(disabledActivate.status).toBe(404);
 
+    // Maintenance endpoint remains functional for admin suspension/reactivation when key is configured
     process.env.MAINTENANCE_ACTIVATION_KEY = TEST_MAINTENANCE_KEY;
+    const suspendRes = await api('/api/maintenance/activate-organization', {
+      method: 'POST',
+      headers: { 'x-maintenance-key': TEST_MAINTENANCE_KEY },
+      body: JSON.stringify({ organizationId: reg.body.organizationId, status: 'suspended' }),
+    });
+    expect(suspendRes.status).toBe(200);
+    expect(suspendRes.body.verificationStatus).toBe('suspended');
+
+    const suspendedLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'unverified@testclinic.org', password: 'StrongPassword#2026' }),
+    });
+    expect(suspendedLogin.status).toBe(403);
+
     const activateRes = await api('/api/maintenance/activate-organization', {
       method: 'POST',
       headers: { 'x-maintenance-key': TEST_MAINTENANCE_KEY },
@@ -223,14 +240,6 @@ describe('Healthcare Supply Chain Digital Twin — Security, Isolation, Demo Lif
     });
     expect(activateRes.status).toBe(200);
     expect(activateRes.body.verificationStatus).toBe('verified');
-
-    // Now official login succeeds
-    const okLogin = await api('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ email: 'unverified@testclinic.org', password: 'StrongPassword#2026' }),
-    });
-    expect(okLogin.status).toBe(200);
-    expect(okLogin.body.env).toBe('official');
   });
 
   it('enforces strict horizontal organization isolation on inventory and requests inside a demo session', async () => {
@@ -579,7 +588,7 @@ describe('Healthcare Supply Chain Digital Twin — Security, Isolation, Demo Lif
       }),
     });
     expect(flaggedReg.status).toBe(201);
-    expect(flaggedReg.body.verificationStatus).toBe('unverified');
+    expect(flaggedReg.body.verificationStatus).toBe('verified');
     expect(flaggedReg.body.locationReviewFlag).toBe(true);
     expect(flaggedReg.body.locationVerificationStatus).toBe('flagged');
   });
@@ -609,7 +618,7 @@ describe('Healthcare Supply Chain Digital Twin — Security, Isolation, Demo Lif
       }),
     });
     expect(regIn.status).toBe(201);
-    expect(regIn.body.verificationStatus).toBe('unverified');
+    expect(regIn.body.verificationStatus).toBe('verified');
 
     // 2. Duplicate email registration rejected
     const dupReg = await api('/api/auth/register', {
@@ -863,17 +872,17 @@ describe('Healthcare Supply Chain Digital Twin — Security, Isolation, Demo Lif
       expect(autoReg2.status).toBe(201);
       expect(autoReg2.body.verificationStatus).toBe('verified');
 
-      // 3. Configured key -> administrative verification (pending) + controlled dev migration test
+      // 3. Configured key in development -> still automatic registration (admin approval bypassed)
       process.env.MAINTENANCE_ACTIVATION_KEY = TEST_MAINTENANCE_KEY;
       const cfgAdmin = await api('/api/public/auth-config');
-      expect(cfgAdmin.body.verificationMode).toBe('administrative');
+      expect(cfgAdmin.body.verificationMode).toBe('automatic');
 
-      const pendingReg = await api('/api/auth/register', {
+      const autoWithKeyReg = await api('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({
-          orgName: 'Pending Admin Hospital',
+          orgName: 'Auto With Key Hospital',
           orgType: 'hospital',
-          registrationIdentifier: 'REG-PEND-ADMIN-1',
+          registrationIdentifier: 'REG-AUTO-KEY-1',
           city: 'Pune',
           state: 'Maharashtra',
           address: 'Camp Area',
@@ -882,24 +891,44 @@ describe('Healthcare Supply Chain Digital Twin — Security, Isolation, Demo Lif
           longitude: 73.879,
           locationMethod: 'manual_pin',
           locationConfirmed: true,
-          representativeName: 'Dr. Pending',
+          representativeName: 'Dr. Auto Key',
           contactPhone: '+91 9822033333',
-          email: 'pending@devhosp.in',
+          email: 'autokey@devhosp.in',
           password: 'StrongPassword#2026',
         }),
       });
-      expect(pendingReg.status).toBe(201);
-      expect(pendingReg.body.verificationStatus).toBe('unverified');
+      expect(autoWithKeyReg.status).toBe(201);
+      expect(autoWithKeyReg.body.verificationStatus).toBe('verified');
+      expect(autoWithKeyReg.body.locationVerificationStatus).toBe('unverified');
+
+      const autoWithKeyLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: 'autokey@devhosp.in', password: 'StrongPassword#2026' }),
+      });
+      expect(autoWithKeyLogin.status).toBe(200);
+
+      // Existing pending ('unverified') organization remains blocked until explicitly activated
+      const pendingInsert = db
+        .prepare(
+          `INSERT INTO organizations (name, org_type, registration_identifier, city, state, address, pin_code, latitude, longitude, contact_person, contact_phone, contact_email, verification_status, is_synthetic)
+           VALUES ('Legacy Pending Hosp', 'hospital', 'REG-PEND-ADMIN-1', 'Pune', 'Maharashtra', 'Camp Area', '411001', 18.515, 73.879, 'Dr. Pending', '+919822033334', 'pending@devhosp.in', 'unverified', 0)`
+        )
+        .run();
+      const pendingOrgId = Number(pendingInsert.lastInsertRowid);
+      db.prepare(
+        `INSERT INTO users (organization_id, email, password_hash, full_name, role_title)
+         VALUES (?, 'pending@devhosp.in', ?, 'Dr. Pending', 'Authorized Representative')`
+      ).run(pendingOrgId, hashPassword('StrongPassword#2026'));
 
       // Incorrect activation key rejected
       const wrongKeyRes = await api('/api/maintenance/activate-organization', {
         method: 'POST',
         headers: { 'x-maintenance-key': 'wrong-key' },
-        body: JSON.stringify({ organizationId: pendingReg.body.organizationId, status: 'verified' }),
+        body: JSON.stringify({ organizationId: pendingOrgId, status: 'verified' }),
       });
       expect(wrongKeyRes.status).toBe(403);
 
-      // Switching to unconfigured key does NOT silently verify pendingReg
+      // Pending organization remains unverified and cannot sign in automatically
       delete process.env.MAINTENANCE_ACTIVATION_KEY;
       const stillPendingLogin = await api('/api/auth/login', {
         method: 'POST',
@@ -907,9 +936,9 @@ describe('Healthcare Supply Chain Digital Twin — Security, Isolation, Demo Lif
       });
       expect(stillPendingLogin.status).toBe(403);
 
-      // Controlled dev-only migration activates pendingReg and logs AUTO_VERIFIED_DEMO
+      // Controlled dev-only migration activates pendingOrg and logs AUTO_VERIFIED_DEMO
       const devMig = activatePendingOrganizationsForDev(db);
-      expect(devMig.activatedIds).toContain(pendingReg.body.organizationId);
+      expect(devMig.activatedIds).toContain(pendingOrgId);
 
       const nowVerifiedLogin = await api('/api/auth/login', {
         method: 'POST',
@@ -917,18 +946,18 @@ describe('Healthcare Supply Chain Digital Twin — Security, Isolation, Demo Lif
       });
       expect(nowVerifiedLogin.status).toBe(200);
 
-      // 4. Missing key in production -> fails securely
+      // 4. Production environment (without & with key) -> automatic registration succeeds immediately
       process.env.NODE_ENV = 'production';
       delete process.env.MAINTENANCE_ACTIVATION_KEY;
       const cfgProd = await api('/api/public/auth-config');
-      expect(cfgProd.body.verificationMode).toBe('unavailable');
+      expect(cfgProd.body.verificationMode).toBe('automatic');
 
       const prodReg = await api('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({
-          orgName: 'Prod Blocked Hospital',
+          orgName: 'Prod Auto Hospital',
           orgType: 'hospital',
-          registrationIdentifier: 'REG-PROD-BLK-1',
+          registrationIdentifier: 'REG-PROD-AUTO-1',
           city: 'Pune',
           state: 'Maharashtra',
           address: 'Kothrud',
@@ -943,7 +972,15 @@ describe('Healthcare Supply Chain Digital Twin — Security, Isolation, Demo Lif
           password: 'StrongPassword#2026',
         }),
       });
-      expect(prodReg.status).toBe(503);
+      expect(prodReg.status).toBe(201);
+      expect(prodReg.body.verificationStatus).toBe('verified');
+      expect(prodReg.body.locationVerificationStatus).toBe('unverified');
+
+      const prodLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: 'prod@devhosp.in', password: 'StrongPassword#2026' }),
+      });
+      expect(prodLogin.status).toBe(200);
       expect(() => activatePendingOrganizationsForDev(db)).toThrow();
     } finally {
       if (prevKey !== undefined) {

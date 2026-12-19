@@ -358,7 +358,7 @@ export function ExchangePage() {
                       </div>
                     </div>
 
-                    <div className="mt-3 grid grid-cols-3 gap-2 rounded bg-slate-50 p-2.5 text-xs">
+                    <div className="mt-3 grid grid-cols-1 gap-2 rounded bg-slate-50 p-2.5 text-xs sm:grid-cols-3">
                       <div>
                         <div className="text-slate-500">Recommended</div>
                         <div className="font-mono font-semibold text-slate-900">
@@ -434,7 +434,49 @@ export function ExchangePage() {
             Only explicitly declared transferable quantities are visible.
           </p>
         </div>
-        <div className="overflow-x-auto">
+        {/* Mobile Card View (<768px) */}
+        <div className="divide-y divide-slate-100 md:hidden">
+          {surplusList.length === 0 ? (
+            <div className="px-4 py-6 text-center text-xs text-slate-500">
+              No authorized surplus currently shared by peer facilities.
+            </div>
+          ) : (
+            surplusList.map((s) => (
+              <div key={`msd-${s.declaration_id}`} className="space-y-2 p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900">{s.resource_name}</div>
+                    <div className="text-xs text-slate-500">
+                      {s.supplying_org_name} · {s.city}, {s.state}
+                    </div>
+                  </div>
+                  <span className="shrink-0 font-mono text-xs font-semibold text-teal-700">
+                    {s.declared_quantity} {s.unit}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs text-slate-500">
+                  <span>
+                    Exp <span className="font-mono text-slate-700">{s.expiry_date}</span> · {s.storage_type}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdHocResourceId(String(s.resource_id));
+                      setAdHocQty(String(Math.min(20, s.declared_quantity)));
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="font-medium text-teal-700 hover:underline"
+                  >
+                    Check Compatibility
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table View (>=768px) */}
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
               <tr>

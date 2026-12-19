@@ -12,12 +12,12 @@ export function LandingPage() {
     <div className="min-h-screen bg-white text-slate-900">
       {/* 3-Zone Top Bar Contract */}
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-4">
+        <div className="mx-auto flex max-w-7xl items-center justify-center px-3 py-3.5 sm:justify-between sm:gap-4 sm:px-6 sm:py-4 lg:gap-8">
           <Link
             to="/"
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="font-display text-[13px] min-[375px]:text-[15px] min-[425px]:text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 sm:text-base lg:text-lg"
           >
-            Healthcare Supply Chain Digital Twin
+            Healthcare Supply Chain <span className="text-teal-700 sm:text-slate-900">Digital Twin</span>
           </Link>
 
           <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex">
@@ -35,7 +35,7 @@ export function LandingPage() {
             </a>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="hidden items-center gap-3 shrink-0 sm:flex">
             <Link
               to="/demo"
               className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
@@ -59,7 +59,7 @@ export function LandingPage() {
             <p className="text-xs font-medium tracking-wide text-teal-700">
               Unified Control Tower · Hospitals &amp; Blood Banks
             </p>
-            <h1 className="mt-3 font-display text-4xl font-bold leading-tight tracking-tight text-slate-900 sm:text-5xl">
+            <h1 className="mt-3 font-display text-3xl font-bold leading-tight tracking-tight text-slate-900 sm:text-4xl lg:text-5xl">
               Coordinated Medical Inventory and Cold-Chain Redistribution
             </h1>
             <p className="mt-5 max-w-xl text-base leading-relaxed text-slate-600">

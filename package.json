@@ -19,5 +19,9 @@
     "lint": "npm run lint --workspace=@hsc-twin/frontend && npm run lint --workspace=@hsc-twin/backend",
     "test": "npm run test --workspace=@hsc-twin/backend",
     "clean": "node scripts/clean.mjs"
+  },
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node@^4.71.1",
+    "vite": "^7.3.0"
   }
 }

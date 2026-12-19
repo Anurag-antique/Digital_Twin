@@ -159,43 +159,43 @@ export function DashboardPage() {
       </div>
 
       {/* Primary KPI Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        <div className="rounded-lg border border-slate-200 bg-white p-3.5 sm:p-4">
           <div className="text-xs font-medium text-slate-500">Inventory Batches</div>
-          <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-slate-900">
+          <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-slate-900 sm:text-2xl">
             {s.totalBatches}
           </div>
-          <div className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
-            {s.availableUnits} avail · {s.reservedUnits} reserved
+          <div className="mt-1 text-[11px] text-slate-500 font-mono tabular-nums sm:text-xs">
+            {s.availableUnits} avail · {s.reservedUnits} res
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="rounded-lg border border-slate-200 bg-white p-3.5 sm:p-4">
           <div className="text-xs font-medium text-slate-500">Confirmed Shortages</div>
           <div
-            className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${
+            className={`mt-1 font-mono text-xl font-semibold tabular-nums sm:text-2xl ${
               s.confirmedShortagesCount > 0 ? 'text-red-600' : 'text-emerald-700'
             }`}
           >
             {s.confirmedShortagesCount}
           </div>
-          <div className="mt-1 text-xs text-slate-500">
+          <div className="mt-1 text-[11px] text-slate-500 sm:text-xs">
             {s.confirmedShortagesCount > 0 ? 'Below minimum safety stock' : 'All safety buffers nominal'}
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="rounded-lg border border-slate-200 bg-white p-3.5 sm:p-4">
           <div className="text-xs font-medium text-slate-500">Predicted Shortages (72h)</div>
           {data.forecastingConsented ? (
             <>
               <div
-                className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${
+                className={`mt-1 font-mono text-xl font-semibold tabular-nums sm:text-2xl ${
                   (s.predictedShortagesCount || 0) > 0 ? 'text-amber-600' : 'text-emerald-700'
                 }`}
               >
                 {s.predictedShortagesCount ?? 0}
               </div>
-              <div className="mt-1 text-xs text-teal-700">Forecasting consent active</div>
+              <div className="mt-1 text-[11px] text-teal-700 sm:text-xs">Forecasting consent active</div>
             </>
           ) : (
             <>
@@ -207,17 +207,17 @@ export function DashboardPage() {
           )}
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="rounded-lg border border-slate-200 bg-white p-3.5 sm:p-4">
           <div className="text-xs font-medium text-slate-500">Near-Expiry &amp; Transfers</div>
-          <div className="mt-1 flex items-baseline gap-3 font-mono text-2xl font-semibold tabular-nums">
+          <div className="mt-1 flex items-baseline gap-2 font-mono text-xl font-semibold tabular-nums sm:gap-3 sm:text-2xl">
             <span className={s.nearExpiryCount > 0 ? 'text-amber-600' : 'text-slate-900'}>
               {s.nearExpiryCount}
             </span>
             <span className="text-sm font-normal text-slate-400">/</span>
             <span className="text-teal-700">{s.activeTransfersCount}</span>
           </div>
-          <div className="mt-1 text-xs text-slate-500">
-            {s.nearExpiryCount} expiring ≤7d · {s.pendingApprovalsCount} approvals pending
+          <div className="mt-1 text-[11px] text-slate-500 sm:text-xs">
+            {s.nearExpiryCount} expiring ≤7d · {s.pendingApprovalsCount} pending
           </div>
         </div>
       </div>

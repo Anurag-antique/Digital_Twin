@@ -8,17 +8,15 @@ export function getConfiguredMaintenanceKey(): string {
 }
 
 /**
- * Determines organization verification mode from MAINTENANCE_ACTIVATION_KEY and NODE_ENV.
- * Never auto-verifies in production when the maintenance key is missing.
+ * Temporarily bypasses administrative approval for new organization registrations
+ * in both development and production so facilities can register and sign in
+ * immediately without waiting for administrator review or a maintenance key.
+ *
+ * The underlying administrative verification helpers (getConfiguredMaintenanceKey,
+ * /api/maintenance/activate-organization, and login verification_status checks)
+ * are preserved for future reintroduction.
  */
 export function getVerificationMode(): VerificationMode {
-  const key = getConfiguredMaintenanceKey();
-  if (key.length > 0) {
-    return 'administrative';
-  }
-  if (process.env.NODE_ENV === 'production') {
-    return 'unavailable';
-  }
   return 'automatic';
 }
 

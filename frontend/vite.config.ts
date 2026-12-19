@@ -18,7 +18,7 @@ export default defineConfig(() => {
       tailwindcss(),
       {
         name: 'copy-unbundled-src-assets',
-        apply: 'build',
+        apply: 'build' as const,
         closeBundle(error?: Error): void {
           if (error) return;
           const distDir = path.resolve(__dirname, 'dist');

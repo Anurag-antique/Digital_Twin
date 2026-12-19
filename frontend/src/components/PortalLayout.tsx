@@ -103,6 +103,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
 
   // Demo controls state
   const [demoOrgs, setDemoOrgs] = useState<DemoOrgOption[]>([]);
@@ -415,8 +416,20 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
             )}
           </div>
 
-          {/* Right Controls: Notifications & Profile */}
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Right Controls: Mobile Search, Notifications & Profile */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileSearchOpen((o) => !o);
+                setNotifOpen(false);
+                setProfileOpen(false);
+              }}
+              className="flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 md:hidden"
+              aria-label="Toggle search"
+            >
+              <Search className="h-4 w-4" />
+            </button>
             <div className="relative">
               <button
                 type="button"
@@ -434,7 +447,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 top-full z-40 mt-2 w-80 rounded-md border border-slate-200 bg-white p-3 shadow-sm sm:w-96">
+                <div className="absolute right-0 top-full z-40 mt-2 w-[min(22rem,calc(100vw-2rem))] rounded-md border border-slate-200 bg-white p-3 shadow-sm sm:w-96">
                   <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                     <span className="text-sm font-semibold text-slate-900">Notifications</span>
                     <button
@@ -497,7 +510,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
                 }}
                 className="flex h-9 items-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-left text-xs hover:bg-slate-50 whitespace-nowrap shrink-0"
               >
-                <span className="font-semibold text-slate-900 max-w-[140px] truncate">
+                <span className="max-w-[90px] truncate font-semibold text-slate-900 sm:max-w-[140px]">
                   {organization?.name}
                 </span>
                 <span className="hidden text-slate-400 sm:inline">·</span>
@@ -537,6 +550,91 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
+        {/* Mobile Expandable Search Bar */}
+        {mobileSearchOpen && (
+          <div className="border-b border-slate-200 bg-white px-4 py-2.5 md:hidden">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onFocus={() => searchResults && setSearchOpen(true)}
+                placeholder="Search batches, requests, surplus..."
+                className="w-full rounded-md border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none"
+                aria-label="Mobile authorized global search"
+              />
+            </div>
+            {searchOpen && searchResults && searchQuery.trim() && (
+              <div className="mt-2 max-h-64 space-y-2 overflow-y-auto rounded-md border border-slate-200 bg-white p-2 text-xs shadow-sm">
+                {searchResults.batches.length === 0 &&
+                searchResults.requests.length === 0 &&
+                searchResults.networkSurplus.length === 0 ? (
+                  <p className="px-2 py-2 text-slate-500">No authorized records match "{searchQuery}".</p>
+                ) : (
+                  <>
+                    {searchResults.batches.map((b) => (
+                      <button
+                        key={`mb-${b.id}`}
+                        type="button"
+                        onClick={() => {
+                          setSearchOpen(false);
+                          setMobileSearchOpen(false);
+                          navigate(toPortalPath('/inventory', isDemo));
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left hover:bg-slate-50"
+                      >
+                        <span className="truncate font-medium text-slate-800">
+                          Batch {b.batch_number} · {b.resource_name}
+                        </span>
+                        <span className="shrink-0 font-mono text-slate-500">
+                          {b.available_quantity} {b.unit}
+                        </span>
+                      </button>
+                    ))}
+                    {searchResults.requests.map((r) => (
+                      <button
+                        key={`mr-${r.id}`}
+                        type="button"
+                        onClick={() => {
+                          setSearchOpen(false);
+                          setMobileSearchOpen(false);
+                          navigate(toPortalPath('/requests', isDemo));
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left hover:bg-slate-50"
+                      >
+                        <span className="truncate font-medium text-slate-800">
+                          Request #{r.id} · {r.resource_name}
+                        </span>
+                        <span className="shrink-0 text-slate-500">{r.status}</span>
+                      </button>
+                    ))}
+                    {searchResults.networkSurplus.map((s) => (
+                      <button
+                        key={`ms-${s.id}`}
+                        type="button"
+                        onClick={() => {
+                          setSearchOpen(false);
+                          setMobileSearchOpen(false);
+                          navigate(toPortalPath('/exchange', isDemo));
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left hover:bg-slate-50"
+                      >
+                        <span className="truncate font-medium text-teal-800">
+                          Surplus · {s.resource_name} ({s.org_name})
+                        </span>
+                        <span className="shrink-0 font-mono text-slate-500">
+                          {s.declared_quantity} {s.unit}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Demo-only Persistent Environment Disclosure & Controls */}
         {isDemo && (
           <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-950 lg:px-6">
@@ -548,7 +646,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 <label htmlFor="demo-org-switcher" className="sr-only">
                   Switch synthetic organization
                 </label>
@@ -557,7 +655,7 @@ export function PortalLayout({ children }: { children: React.ReactNode }) {
                   value={user?.email || ''}
                   disabled={switchingOrg || demoOrgs.length === 0}
                   onChange={(e) => handleSwitchDemoOrg(e.target.value)}
-                  className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 focus:border-teal-600 focus:outline-none disabled:opacity-60"
+                  className="w-full max-w-full rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-teal-600 focus:outline-none disabled:opacity-60 sm:w-auto sm:py-1"
                 >
                   {demoOrgs.map((org) => (
                     <option key={org.email} value={org.email}>

@@ -309,7 +309,7 @@ export function SettingsPage() {
 
           <div className="space-y-2 border-t border-slate-100 pt-3 text-xs text-slate-700">
             <div className="font-semibold text-slate-900">Notification Preferences</div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <label className="flex items-center gap-2">
                 <input
                   type="checkbox"
@@ -360,7 +360,7 @@ export function SettingsPage() {
             <h2 className="font-display text-base font-semibold text-slate-900">
               Organization Profile ({settings.organization.registration_identifier})
             </h2>
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
               <div>
                 <label className="block font-medium text-slate-700">Contact Person</label>
                 <input
@@ -379,7 +379,7 @@ export function SettingsPage() {
                   className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm"
                 />
               </div>
-              <div className="col-span-2">
+              <div className="sm:col-span-2">
                 <label className="block font-medium text-slate-700">Address</label>
                 <input
                   type="text"
@@ -435,7 +435,7 @@ export function SettingsPage() {
               <Lock className="h-4 w-4 text-slate-600" />
               <h2 className="font-display text-base font-semibold text-slate-900">Account Security</h2>
             </div>
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
               <div>
                 <label className="block font-medium text-slate-700">Current Password</label>
                 <input
@@ -475,7 +475,7 @@ export function SettingsPage() {
             Hospital Activity &amp; Audit Logs (Read-Only)
           </h2>
         </div>
-        <div className="max-h-80 overflow-y-auto">
+        <div className="max-h-80 overflow-x-auto overflow-y-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 font-medium text-slate-500">
               <tr>

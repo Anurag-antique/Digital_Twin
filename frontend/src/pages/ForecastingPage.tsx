@@ -347,7 +347,7 @@ export function ForecastingPage() {
                     </div>
 
                     <div className="space-y-4 lg:col-span-6">
-                      <div className="grid grid-cols-3 gap-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         {f.horizons.map((h) => (
                           <div key={h.horizonHours} className="rounded-md border border-slate-200 p-3">
                             <div className="text-xs font-medium text-slate-500">{h.horizonHours}h Forecast</div>
@@ -409,7 +409,35 @@ export function ForecastingPage() {
           </div>
           <span className="font-mono text-xs text-slate-500">{data.expiryAlerts.length} batch(es) within 14 days</span>
         </div>
-        <div className="overflow-x-auto">
+        {/* Mobile Card View (<768px) */}
+        <div className="divide-y divide-slate-100 md:hidden">
+          {data.expiryAlerts.length === 0 ? (
+            <div className="px-4 py-6 text-center text-xs text-slate-500">
+              No batches expiring within the next 14 days.
+            </div>
+          ) : (
+            data.expiryAlerts.map((a) => (
+              <div key={`ma-${a.batch_id}`} className="flex items-center justify-between gap-3 p-4">
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-slate-900">{a.resource_name}</div>
+                  <div className="mt-0.5 font-mono text-xs text-slate-500">
+                    {a.batch_number} · {a.available_quantity} {a.unit} · Exp {a.expiry_date}
+                  </div>
+                </div>
+                <span
+                  className={`shrink-0 rounded px-2 py-0.5 font-mono text-xs font-semibold ${
+                    a.days_remaining <= 4 ? 'bg-red-50 text-red-600' : 'bg-amber-50 text-amber-600'
+                  }`}
+                >
+                  {a.days_remaining}d
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table View (>=768px) */}
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
               <tr>
@@ -454,7 +482,7 @@ export function ForecastingPage() {
       {/* Upload Consumption History Modal */}
       {showUpload && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true">
-          <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white p-6">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-slate-200 bg-white p-6">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-slate-900">Upload Historical Usage</h2>
               <button

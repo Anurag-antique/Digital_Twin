@@ -173,7 +173,7 @@ export function RequestsPage() {
         </div>
       )}
 
-      <div className="flex items-center gap-1 rounded-md bg-slate-100 p-1 w-fit">
+      <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-md bg-slate-100 p-1 w-fit">
         {(['all', 'open', 'closed'] as const).map((tab) => (
           <button
             key={tab}
@@ -189,7 +189,117 @@ export function RequestsPage() {
       </div>
 
       <div className="rounded-lg border border-slate-200 bg-white">
-        <div className="overflow-x-auto">
+        {/* Mobile Card View (<768px) */}
+        <div className="divide-y divide-slate-100 md:hidden">
+          {loading ? (
+            <div className="px-4 py-8 text-center text-xs text-slate-500">Loading resource requests...</div>
+          ) : filtered.length === 0 ? (
+            <div className="px-4 py-8 text-center text-xs text-slate-500">No resource requests found.</div>
+          ) : (
+            filtered.map((r) => {
+              const isClosed = ['Fulfilled', 'Cancelled', 'Expired'].includes(r.status);
+              return (
+                <div key={`mr-${r.id}`} className="space-y-2.5 p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-slate-900">
+                        <span className="mr-1.5 font-mono text-xs text-slate-400">#{r.id}</span>
+                        {r.resource_name}
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-500">
+                        Est. {r.expected_daily_consumption} {r.unit}/day ·{' '}
+                        {r.share_with_network ? 'Shared' : 'Private'}
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold uppercase ${
+                        r.urgency === 'critical'
+                          ? 'bg-red-50 text-red-700'
+                          : r.urgency === 'high'
+                          ? 'bg-amber-50 text-amber-700'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {r.urgency}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 rounded bg-slate-50 p-2.5 text-xs">
+                    <div>
+                      <span className="text-slate-500">Fulfilled: </span>
+                      <span className="font-mono font-semibold text-slate-900">
+                        {r.fulfilled_quantity} / {r.required_quantity} {r.unit}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Status: </span>
+                      <span className="font-medium text-slate-800">{r.status}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Deadline: </span>
+                      <span className="font-mono text-slate-700">{r.required_deadline.slice(0, 16).replace('T', ' ')}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Min Shelf: </span>
+                      <span className="font-mono text-slate-700">{r.min_remaining_shelf_life_days}d</span>
+                    </div>
+                  </div>
+
+                  {!isClosed && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => navigate(portalPath(`/exchange?requestId=${r.id}`))}
+                        className="inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-100"
+                      >
+                        <span>Find Match</span>
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate(portalPath(`/procurement?requestId=${r.id}`))}
+                        className="rounded border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Compare
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditing(r);
+                          setForm({
+                            resourceId: String(r.resource_id),
+                            requiredQuantity: String(r.required_quantity),
+                            urgency: r.urgency,
+                            requiredDeadline: r.required_deadline.slice(0, 16),
+                            minRemainingShelfLifeDays: String(r.min_remaining_shelf_life_days),
+                            expectedDailyConsumption: String(r.expected_daily_consumption),
+                            additionalInstructions: r.additional_instructions,
+                            shareWithNetwork: r.share_with_network === 1,
+                          });
+                          setShowModal(true);
+                        }}
+                        className="rounded border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCancelTarget(r)}
+                        className="ml-auto inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        <span>Cancel</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Table View (>=768px) */}
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
               <tr>
@@ -315,7 +425,7 @@ export function RequestsPage() {
 
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true">
-          <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white p-6">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-slate-200 bg-white p-6">
             <h2 className="font-display text-lg font-bold text-slate-900">
               {editing ? `Edit Request #${editing.id}` : 'Create Resource Request'}
             </h2>
@@ -337,7 +447,7 @@ export function RequestsPage() {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-medium text-slate-700">Required Quantity</label>
                   <input
@@ -364,7 +474,7 @@ export function RequestsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-medium text-slate-700">Required Delivery Deadline</label>
                   <input

@@ -113,7 +113,11 @@ export function DigitalTwinPage() {
     mapRef.current = map;
     layerGroupRef.current = layerGroup;
 
+    const ro = new ResizeObserver(() => map.invalidateSize());
+    ro.observe(mapContainerRef.current);
+
     return () => {
+      ro.disconnect();
       map.remove();
       mapRef.current = null;
       layerGroupRef.current = null;
@@ -266,7 +270,7 @@ export function DigitalTwinPage() {
       {/* Map + Details Drawer */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="rounded-lg border border-slate-200 bg-white p-3 lg:col-span-8">
-          <div ref={mapContainerRef} className="h-[440px] w-full rounded-md border border-slate-200" />
+          <div ref={mapContainerRef} className="h-[300px] w-full rounded-md border border-slate-200 sm:h-[440px]" />
           <div className="mt-3 flex flex-wrap items-center gap-4 px-1 text-xs text-slate-600">
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-full bg-teal-700" /> Your Facility

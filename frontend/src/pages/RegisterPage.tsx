@@ -72,7 +72,7 @@ export function RegisterPage() {
 
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [verificationMode, setVerificationMode] = useState<'automatic' | 'administrative' | 'unavailable'>('administrative');
+  const [verificationMode, setVerificationMode] = useState<'automatic' | 'administrative' | 'unavailable'>('automatic');
   const [regSuccess, setRegSuccess] = useState<{
     organizationId: number;
     verificationStatus: string;
@@ -340,7 +340,7 @@ export function RegisterPage() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <Link
             to="/"
             className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 transition-colors hover:text-slate-900"
@@ -348,7 +348,7 @@ export function RegisterPage() {
             <ArrowLeft className="h-4 w-4" />
             <span>Back to Home</span>
           </Link>
-          <span className="font-display text-sm font-semibold text-slate-900">
+          <span className="hidden font-display text-sm font-semibold text-slate-900 sm:inline">
             Healthcare Supply Chain Digital Twin
           </span>
           <Link

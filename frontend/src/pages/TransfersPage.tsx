@@ -195,6 +195,15 @@ export function TransfersPage() {
     };
   }, []);
 
+  useEffect(() => {
+    const el = trackMapRef.current;
+    const map = leafletMapRef.current;
+    if (!el || !map) return;
+    const ro = new ResizeObserver(() => map.invalidateSize());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [selected?.id]);
+
   const executeConfirmAction = async () => {
     if (!confirmAction) return;
     const { type, transfer } = confirmAction;
@@ -415,7 +424,7 @@ export function TransfersPage() {
                       <select
                         value={selectedVehicleId}
                         onChange={(e) => setSelectedVehicleId(e.target.value)}
-                        className="rounded-md border border-slate-300 px-3 py-2 text-xs"
+                        className="w-full max-w-full rounded-md border border-slate-300 px-3 py-2 text-xs sm:w-auto"
                       >
                         <option value="">Select compatible synthetic vehicle...</option>
                         {compatibleVehicles.map((v) => (
@@ -551,7 +560,7 @@ export function TransfersPage() {
                     </h4>
                     <div className="mt-2 space-y-2">
                       {selected.shipment.events.map((ev) => (
-                        <div key={ev.id} className="flex items-start justify-between gap-3 text-xs">
+                        <div key={ev.id} className="flex flex-col gap-1 border-b border-slate-50 pb-2 text-xs last:border-b-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-3 sm:border-b-0 sm:pb-0">
                           <div>
                             <span className="font-mono font-semibold text-slate-800">{ev.event_type}</span>
                             <span className="mx-2 text-slate-300">·</span>
